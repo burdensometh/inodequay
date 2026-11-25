@@ -1,0 +1,6 @@
+{
+  "samples": [
+    {"sequence":1,"source":"bench-n","metric":"vibration","at":"2026-01-02T03:04:05Z","value":130,"labels":{"fixture":"quay"}},
+    {"sequence":2,"source":"bench-n","metric":"vibration","at":"2026-01-02T03:04:06Z","value":135,"labels":{"fixture":"quay"}}
+  ]
+}

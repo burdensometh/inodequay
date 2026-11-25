@@ -1,0 +1,12 @@
+{
+  "listen":"127.0.0.1:0",
+  "data_dir":"var",
+  "partitions":["north","south"],
+  "queue":8,
+  "event_retention":32,
+  "operations":32,
+  "http_per_partition":8,
+  "http_observers":8,
+  "shutdown_ms":5000,
+  "log_level":"info"
+}

@@ -1,0 +1,5 @@
+{
+  "samples": [
+    {"sequence":1,"source":"bench-s","metric":"temperature","at":"2026-01-02T03:04:05Z","value":201}
+  ]
+}
