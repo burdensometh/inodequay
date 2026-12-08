@@ -17,6 +17,10 @@ import (
 const (
 	MinOperations = 16
 	MaxOperations = 4096
+
+	KindRotate      = "rotate"
+	KindDrain       = "drain"
+	KindGroupRotate = "group_rotate"
 )
 
 var (
@@ -28,8 +32,22 @@ var (
 )
 
 type RotationRequest struct {
-	Key                string `json:"key,omitempty"`
-	ExpectedGeneration uint64 `json:"expected_generation"`
+	Key                 string            `json:"key,omitempty"`
+	ExpectedGeneration  uint64            `json:"expected_generation"`
+	Partitions          []string          `json:"partitions,omitempty"`
+	ExpectedGenerations map[string]uint64 `json:"expected_generations,omitempty"`
+	Generations         map[string]uint64 `json:"generations,omitempty"`
+}
+
+// GroupRotationRequest asks for one coordinated rotation of several
+// partitions. ExpectedGeneration is the shared fence; ExpectedGenerations
+// overrides it per partition. A zero fence defers to the generation observed
+// when that member is prepared.
+type GroupRotationRequest struct {
+	Key                 string            `json:"key,omitempty"`
+	Partitions          []string          `json:"partitions"`
+	ExpectedGeneration  uint64            `json:"expected_generation,omitempty"`
+	ExpectedGenerations map[string]uint64 `json:"expected_generations,omitempty"`
 }
 
 type DrainRequest struct {
@@ -57,6 +75,7 @@ type Operation struct {
 	Result     *receipt.State `json:"receipt,omitempty"`
 	Changed    bool           `json:"changed"`
 	Drain      []DrainPart    `json:"drain,omitempty"`
+	Rotations  []RotationPart `json:"rotations,omitempty"`
 	Problem    *Problem       `json:"problem,omitempty"`
 }
 
@@ -66,19 +85,32 @@ type DrainPart struct {
 	Problem   *Problem       `json:"problem,omitempty"`
 }
 
+// RotationPart is the per-partition outcome of a coordinated group rotation.
+type RotationPart struct {
+	Partition string            `json:"partition"`
+	Changed   bool              `json:"changed"`
+	Number    uint64            `json:"generation,omitempty"`
+	Identity  *receipt.Identity `json:"identity,omitempty"`
+	Through   uint64            `json:"through,omitempty"`
+	Receipt   *receipt.State    `json:"receipt,omitempty"`
+	Problem   *Problem          `json:"problem,omitempty"`
+}
+
 type operationEntry struct {
 	operation Operation
 	done      chan struct{}
 }
 
 type Operations struct {
-	group    *lanes.Group
-	mu       sync.Mutex
-	limit    int
-	entries  map[string]*operationEntry
-	keys     map[string]string
-	order    []string
-	stopping bool
+	group          *lanes.Group
+	mu             sync.Mutex
+	limit          int
+	entries        map[string]*operationEntry
+	keys           map[string]string
+	order          []string
+	stopping       bool
+	plans          map[string]*rotationPlanEntry
+	planPartitions map[string]string
 }
 
 func New(group *lanes.Group, limit int) (*Operations, error) {
@@ -86,10 +118,12 @@ func New(group *lanes.Group, limit int) (*Operations, error) {
 		return nil, fmt.Errorf("%w: operation capacity must be %d–%d", ErrInput, MinOperations, MaxOperations)
 	}
 	return &Operations{
-		group:   group,
-		limit:   limit,
-		entries: make(map[string]*operationEntry),
-		keys:    make(map[string]string),
+		group:          group,
+		limit:          limit,
+		entries:        make(map[string]*operationEntry),
+		keys:           make(map[string]string),
+		plans:          make(map[string]*rotationPlanEntry),
+		planPartitions: make(map[string]string),
 	}, nil
 }
 
@@ -209,6 +243,7 @@ func (o *Operations) signal(id string) (*operationEntry, error) {
 
 func (o *Operations) Stop() {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.stopping = true
+	o.mu.Unlock()
+	o.abortOpenPlans()
 }

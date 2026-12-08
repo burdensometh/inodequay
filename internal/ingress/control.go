@@ -3,6 +3,7 @@ package ingress
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"inodequay/internal/control"
@@ -18,6 +19,41 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request) {
 	var body control.RotationRequest
 	if err := decodeBody(w, r, maxControlBody, &body); err != nil {
 		replyError(w, err)
+		return
+	}
+	// A rotate request that carries a partition set is a coordinated group
+	// rotation addressed through the partition-scoped route.
+	if len(body.Partitions) > 0 || len(body.ExpectedGenerations) > 0 || len(body.Generations) > 0 {
+		fences := make(map[string]uint64, len(body.ExpectedGenerations)+len(body.Generations))
+		for name, gen := range body.Generations {
+			if gen != 0 {
+				fences[name] = gen
+			}
+		}
+		for name, gen := range body.ExpectedGenerations {
+			if gen != 0 {
+				fences[name] = gen
+			}
+		}
+		names := body.Partitions
+		if len(names) == 0 {
+			names = make([]string, 0, len(fences))
+			for name := range fences {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+		}
+		op, err := s.control.GroupRotate(control.GroupRotationRequest{
+			Key:                 body.Key,
+			Partitions:          names,
+			ExpectedGeneration:  body.ExpectedGeneration,
+			ExpectedGenerations: fences,
+		})
+		if err != nil {
+			replyError(w, err)
+			return
+		}
+		sendOperation(w, op, true)
 		return
 	}
 	op, err := s.control.Rotate(r.PathValue("partition"), body)

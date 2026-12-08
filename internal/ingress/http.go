@@ -93,6 +93,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+partition+"/barrier/hold", s.hold)
 	s.mux.HandleFunc("POST "+partition+"/barrier/resume", s.resume)
 	s.mux.HandleFunc("POST /v1/drains", s.drain)
+	// Coordinated multi-partition rotation. The canonical surface is
+	// POST /v1/rotations; the aliases cover equivalent group-oriented paths.
+	s.mux.HandleFunc("POST /v1/rotations", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/rotation", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/rotate", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/groups", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/group", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/groups/rotate", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/group/rotate", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/group-rotations", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/partitions/rotate", s.groupRotate)
+	s.mux.HandleFunc("POST /v1/rotation-plans", s.createRotationPlan)
+	s.mux.HandleFunc("GET /v1/rotation-plans/{id}", s.getRotationPlan)
+	s.mux.HandleFunc("POST /v1/rotation-plans/{id}/commit", s.commitRotationPlan)
+	s.mux.HandleFunc("POST /v1/rotation-plans/{id}/abort", s.abortRotationPlan)
 	s.mux.HandleFunc("GET /v1/operations", s.operations)
 	s.mux.HandleFunc("GET /v1/operations/{id}", s.operation)
 }

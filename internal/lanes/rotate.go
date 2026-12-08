@@ -92,8 +92,15 @@ func (l *Lane) publish(candidate *spool.Object, old receipt.State, ticket string
 		PublishedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		RequestID:   ticket,
 	}
+	return l.publishCandidate(candidate, g)
+}
+
+// publishCandidate durably appends the generation frame and switches the lane
+// to the candidate object. The caller owns all pre-publication verification.
+// On a ledger commit failure the candidate handle is closed but its pin is
+// preserved so replay can determine the authoritative generation.
+func (l *Lane) publishCandidate(candidate *spool.Object, g receipt.Generation) (bool, error) {
 	if err := l.ledger.AddGeneration(g); err != nil {
-		// Preserve the candidate pin until replay determines the authoritative generation.
 		candidate.Close()
 		return false, l.fail(err)
 	}
@@ -107,6 +114,6 @@ func (l *Lane) publish(candidate *spool.Object, old receipt.State, ticket string
 		l.events.add("retired_close_error", l.ledger.State(), err.Error())
 	}
 	l.counts.rotations.Add(1)
-	l.events.add("rotated", l.ledger.State(), ticket)
+	l.events.add("rotated", l.ledger.State(), g.RequestID)
 	return true, nil
 }

@@ -184,6 +184,8 @@ func problem(err error) *Problem {
 		code = "closing"
 	case errors.Is(err, lanes.ErrFaulted):
 		code = "storage_fault"
+	case errors.Is(err, lanes.ErrBadTicket):
+		code = "invalid_ticket"
 	case errors.Is(err, spool.ErrIdentity):
 		code = "identity_changed"
 	case errors.Is(err, spool.ErrPath):
@@ -192,6 +194,12 @@ func problem(err error) *Problem {
 		code = "nonempty_replacement"
 	case errors.Is(err, receipt.ErrExhausted):
 		code = "ledger_full"
+	// Group wrapper codes are last: a rollback join also carries the concrete
+	// root cause (stale/identity/nonempty/...), which must win the mapping.
+	case errors.Is(err, lanes.ErrGroupInvalid):
+		code = "invalid_group"
+	case errors.Is(err, lanes.ErrGroupRolledBack):
+		code = "group_rolled_back"
 	}
 	return &Problem{Code: code, Message: err.Error()}
 }

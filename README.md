@@ -42,6 +42,22 @@ Poll the operation URL in the response's `Location` header until it completes. I
 
 The daemon keeps writing the open inode until a publish operation runs. Publishing is ordered with admitted writes on that partition. `expected_generation` fences commands based on the published generation. The operation looks up the replacement when it executes, so another external rename can create a fresh mismatch. Operation keys deduplicate requests while retained in the in-process receipt cache. A successful publication can also be read by operation ID from the partition's durable handoff history.
 
+## Rotate a group together
+
+A maintenance window that rebinds several partitions at once should use one group rotation instead of separate `…/rotate` calls. Prepare an empty replacement at each group member's live name exactly as for a single rotation, then submit one coordinated operation:
+
+```sh
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"key":"group-2026-12-08","partitions":["north","south"],"expected_generation":1}' \
+  "$url/v1/rotations"
+```
+
+The response is the same tracked operation envelope as `/v1/drains` (HTTP 202 with a `Location`); poll `GET /v1/operations/{id}`. The operation's `rotations` array carries one `{partition, changed, generation, identity, through, problem}` record per member, and the top-level `problem` is the first refusal. Equivalent group paths (`POST /v1/groups/rotate`, `POST /v1/rotate`, `POST /v1/partitions/rotate`) and a `partitions` body on the partition-scoped `…/rotate` route are accepted. A per-partition fence map is accepted as `expected_generations` (or `generations`); a zero fence defers to the generation observed while that member is prepared.
+
+The group protocol selects every candidate by its exact `(device, inode)` identity and pins it with a hard link under `objects/<partition>/` before any member publishes. All members pass a final identity and extent verification at a commit barrier; only then are the generation frames appended. If any member's replacement is non-empty, missing, stale, or has been swapped for a different file after selection, the whole plan fails before a generation is published: every lane stays on its original generation, every prepared pin is released, and the plan never re-resolves the live path to adopt a file that appeared later. Partitions outside the group are untouched and keep confirming samples.
+
+For a deterministic two-step workflow, create a plan with `POST /v1/rotation-plans` (the candidates are selected and pinned, and the view reports `planned`), perform any external candidate swaps, then `POST /v1/rotation-plans/{id}/commit`; `…/abort` releases the pins without publishing. A failed commit leaves the plan view `failed` with per-partition problems. Because each publication is a durable generation frame carrying the real file identity, restarting the daemon and inspecting a partition (or reading `/v1/partitions/{name}/generations` and `…/audit`) verifies the committed group against the actual pinned objects. The shared operation/plan ticket is recorded as each member generation's `request_id`, so `GET …/handoffs/{id}` works per partition after a restart.
+
 To deliberately defer one data sync, send an empty POST to `/v1/partitions/north/barrier/hold`. Its returned `id` is the input to `POST /v1/partitions/north/barrier/resume`. While held, a write may already be observable in its file, but receipt progress stays at the prior prefix. The `gate.arrived` field shows that a write reached the hold. A drain places a marker in each selected queue and reports completion for each partition. The daemon releases holds during graceful shutdown and drains admitted work within the configured grace period.
 
 ## API surfaces
@@ -63,6 +79,8 @@ Paths under `/v1/partitions/{name}` use the same local service listener.
 | `GET …/export?after=0&through=2` | NDJSON manifest, verified sample rows and a terminal completion or error record |
 | `GET …/events?after=0&limit=64` | Process-local events with explicit gap detection |
 | `POST …/rotate`, `POST …/barrier/hold`, `POST …/barrier/resume` | Partition controls |
+| `POST /v1/rotations` | Coordinated group rotation of several partitions (all-or-nothing) |
+| `POST /v1/rotation-plans`, `GET /v1/rotation-plans/{id}`, `POST /v1/rotation-plans/{id}/commit`, `POST /v1/rotation-plans/{id}/abort` | Two-phase group plan: identity-pin candidates, then commit or abort |
 | `POST /v1/drains`, `GET /v1/operations/{id}?wait_ms=100` | Start a drain or inspect a tracked operation |
 
 ## Inspect and recover

@@ -62,7 +62,7 @@ func errorStatus(err error) (int, string) {
 		return 415, "unsupported_media_type"
 	case errors.Is(err, errBodyTooLarge):
 		return 413, "body_too_large"
-	case errors.Is(err, errBadRequest), errors.Is(err, control.ErrInput), errors.Is(err, observe.ErrLimits), errors.Is(err, receipt.ErrRange), errors.Is(err, lanes.ErrBadTicket):
+	case errors.Is(err, errBadRequest), errors.Is(err, control.ErrInput), errors.Is(err, observe.ErrLimits), errors.Is(err, receipt.ErrRange), errors.Is(err, lanes.ErrBadTicket), errors.Is(err, lanes.ErrGroupInvalid):
 		return 400, "invalid_request"
 	case errors.Is(err, spool.ErrSample):
 		return 422, "invalid_sample"
@@ -106,6 +106,17 @@ func errorStatus(err error) (int, string) {
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, value any) error {
+	return decodeJSONBody(w, r, limit, value, true)
+}
+
+// decodeBodyLenient decodes a trusted local control request without rejecting
+// unknown fields, allowing forward-compatible request shapes. Type and framing
+// errors are still rejected.
+func decodeBodyLenient(w http.ResponseWriter, r *http.Request, limit int64, value any) error {
+	return decodeJSONBody(w, r, limit, value, false)
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, value any, strict bool) error {
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		return errContentType
@@ -132,7 +143,9 @@ func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, value any) 
 		return fmt.Errorf("%w: body must be a JSON object", errBadRequest)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
 	if err := decoder.Decode(value); err != nil {
 		return fmt.Errorf("%w: %v", errBadRequest, err)
 	}
