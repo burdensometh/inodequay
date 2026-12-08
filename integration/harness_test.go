@@ -214,12 +214,24 @@ type laneView struct {
 		Through    uint64
 		Offset     int64
 	}
+	Handoff struct {
+		State          string
+		Reason         string
+		FromGeneration uint64 `json:"from_generation"`
+		FromIdentity   inode  `json:"from_identity"`
+		FromThrough    uint64 `json:"from_through"`
+		ToGeneration   uint64 `json:"to_generation"`
+		ToIdentity     inode  `json:"to_identity"`
+		Verified       uint64
+	}
 	Gate struct {
 		ID            uint64
 		Held, Arrived bool
 	}
 	Counters struct {
-		DataSyncs uint64 `json:"data_syncs"`
+		DataSyncs       uint64 `json:"data_syncs"`
+		Handoffs        uint64 `json:"handoffs"`
+		HandoffRefusals uint64 `json:"handoff_refusals"`
 	}
 	QueueDepth int `json:"queue_depth"`
 	Phase      struct {

@@ -22,6 +22,7 @@ type runtimeView struct {
 	fault     string
 	changed   time.Time
 	installed receipt.Generation
+	handoff   HandoffState
 }
 
 type Counters struct {
@@ -34,6 +35,8 @@ type Counters struct {
 	DataSyncs        uint64 `json:"data_syncs"`
 	ReceiptCommits   uint64 `json:"receipt_commits"`
 	Rotations        uint64 `json:"rotations"`
+	Handoffs         uint64 `json:"handoffs"`
+	HandoffRefusals  uint64 `json:"handoff_refusals"`
 	BytesCommitted   uint64 `json:"bytes_committed"`
 	LastDataSyncNS   uint64 `json:"last_data_sync_ns"`
 	MaxDataSyncNS    uint64 `json:"max_data_sync_ns"`
@@ -49,6 +52,8 @@ type counters struct {
 	dataSyncs        atomic.Uint64
 	receiptCommits   atomic.Uint64
 	rotations        atomic.Uint64
+	handoffs         atomic.Uint64
+	handoffRefusals  atomic.Uint64
 	bytesCommitted   atomic.Uint64
 	lastDataSyncNS   atomic.Uint64
 	maxDataSyncNS    atomic.Uint64
@@ -65,6 +70,8 @@ func (c *counters) snapshot() Counters {
 		DataSyncs:        c.dataSyncs.Load(),
 		ReceiptCommits:   c.receiptCommits.Load(),
 		Rotations:        c.rotations.Load(),
+		Handoffs:         c.handoffs.Load(),
+		HandoffRefusals:  c.handoffRefusals.Load(),
 		BytesCommitted:   c.bytesCommitted.Load(),
 		LastDataSyncNS:   c.lastDataSyncNS.Load(),
 		MaxDataSyncNS:    c.maxDataSyncNS.Load(),
@@ -100,6 +107,7 @@ type Snapshot struct {
 	ChangedAt     time.Time          `json:"changed_at"`
 	Fault         string             `json:"fault,omitempty"`
 	Gate          GateView           `json:"gate"`
+	Handoff       HandoffState       `json:"handoff"`
 	Counters      Counters           `json:"counters"`
 	Startup       Startup            `json:"startup"`
 }
@@ -125,6 +133,7 @@ func (l *Lane) Snapshot() Snapshot {
 		ChangedAt:     l.runtime.changed,
 		Fault:         l.runtime.fault,
 		Gate:          l.gate.snapshot(),
+		Handoff:       l.runtime.handoff,
 		Counters:      l.counts.snapshot(),
 		Startup:       l.startup,
 	}

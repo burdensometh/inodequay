@@ -65,6 +65,12 @@ func (l *Lane) write(batch []spool.Encoded) (Confirmation, error) {
 	if err := l.ledger.CheckCapacity(len(batch)); err != nil {
 		return Confirmation{}, err
 	}
+	// Take over a detached live pathname in this process before staging. Adoption
+	// preserves the confirmed boundary and never blocks a healthy partition.
+	if err := l.maybeAdopt(); err != nil {
+		return Confirmation{}, err
+	}
+	state = l.ledger.State()
 	refs, err := l.persist(state, batch)
 	if err != nil {
 		return Confirmation{}, err

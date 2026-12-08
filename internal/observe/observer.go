@@ -145,6 +145,23 @@ func (p *Partition) classify() {
 			p.note("unconfirmed_data", "info", "the live inode has bytes past the published receipt extent")
 		}
 	}
+	switch p.Handoff.State {
+	case "adopted":
+		p.note("handoff_adopted", "info", fmt.Sprintf(
+			"in-process takeover: generation %d inode %d confirmed through %d; generation %d inode %d adopted",
+			p.Handoff.FromGeneration, p.Handoff.FromIdentity.Inode, p.Handoff.FromThrough,
+			p.Handoff.ToGeneration, p.Handoff.ToIdentity.Inode))
+	case "refused":
+		// Only surface the refusal while the live name is still detached; if an
+		// operator restored the installed inode the historical attempt is no
+		// longer a current warning.
+		if p.Relationship != "attached" {
+			p.note("handoff_refused", "warning", fmt.Sprintf(
+				"did not adopt replacement (inode %d): %s; generation %d inode %d retains its confirmed boundary through %d",
+				p.Handoff.ToIdentity.Inode, p.Handoff.Reason,
+				p.Handoff.FromGeneration, p.Handoff.FromIdentity.Inode, p.Handoff.FromThrough))
+		}
+	}
 	if p.Fault != "" {
 		p.note("storage_fault", "error", p.Fault)
 	}

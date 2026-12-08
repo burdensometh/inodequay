@@ -55,6 +55,7 @@ type WindowPoint struct {
 	OpenIdentity        receipt.Identity `json:"open_identity"`
 	LiveIdentity        receipt.Identity `json:"live_identity"`
 	Relationship        string           `json:"relationship"`
+	HandoffState        string           `json:"handoff_state"`
 	BarrierID           uint64           `json:"barrier_id"`
 	Waiting             bool             `json:"waiting"`
 	Fault               bool             `json:"fault"`
@@ -150,7 +151,8 @@ func (s *sampler) add(epoch time.Time) {
 		InstalledGeneration: p.Installed.Number, PublishedGeneration: p.Receipt.Generation.Number,
 		ConfirmedThrough: p.Receipt.Through, QueueDepth: p.QueueDepth,
 		OpenIdentity: p.Installed.Identity, LiveIdentity: p.Path.Identity, Relationship: p.Relationship,
-		BarrierID: p.Gate.ID, Waiting: p.Gate.Held && p.Gate.Arrived, Fault: p.Fault != "",
+		HandoffState: p.Handoff.State,
+		BarrierID:    p.Gate.ID, Waiting: p.Gate.Held && p.Gate.Arrived, Fault: p.Fault != "",
 		DataSyncs: p.Counters.DataSyncs, BytesCommitted: p.Counters.BytesCommitted,
 	}
 	t := &s.timeline
