@@ -32,6 +32,14 @@ type RotationRequest struct {
 	ExpectedGeneration uint64 `json:"expected_generation"`
 }
 
+// CopyRecoveryRequest heals a copy-then-truncate field rotation from the
+// complete external rotation copy named by CopyPath.
+type CopyRecoveryRequest struct {
+	Key                string `json:"key,omitempty"`
+	ExpectedGeneration uint64 `json:"expected_generation,omitempty"`
+	CopyPath           string `json:"copy_path"`
+}
+
 type DrainRequest struct {
 	Key        string   `json:"key,omitempty"`
 	Partitions []string `json:"partitions"`
@@ -44,20 +52,22 @@ type Problem struct {
 }
 
 type Operation struct {
-	ID         string         `json:"id"`
-	Key        string         `json:"key,omitempty"`
-	Kind       string         `json:"kind"`
-	Status     string         `json:"status"`
-	Partition  string         `json:"partition,omitempty"`
-	Generation uint64         `json:"expected_generation,omitempty"`
-	Partitions []string       `json:"partitions,omitempty"`
-	TimeoutMS  int            `json:"timeout_ms,omitempty"`
-	At         time.Time      `json:"at"`
-	FinishedAt *time.Time     `json:"finished_at,omitempty"`
-	Result     *receipt.State `json:"receipt,omitempty"`
-	Changed    bool           `json:"changed"`
-	Drain      []DrainPart    `json:"drain,omitempty"`
-	Problem    *Problem       `json:"problem,omitempty"`
+	ID         string                    `json:"id"`
+	Key        string                    `json:"key,omitempty"`
+	Kind       string                    `json:"kind"`
+	Status     string                    `json:"status"`
+	Partition  string                    `json:"partition,omitempty"`
+	Generation uint64                    `json:"expected_generation,omitempty"`
+	Partitions []string                  `json:"partitions,omitempty"`
+	TimeoutMS  int                       `json:"timeout_ms,omitempty"`
+	At         time.Time                 `json:"at"`
+	FinishedAt *time.Time                `json:"finished_at,omitempty"`
+	Result     *receipt.State            `json:"receipt,omitempty"`
+	Changed    bool                      `json:"changed"`
+	CopyPath   string                    `json:"copy_path,omitempty"`
+	Recovery   *lanes.CopyRecoveryReport `json:"recovery,omitempty"`
+	Drain      []DrainPart               `json:"drain,omitempty"`
+	Problem    *Problem                  `json:"problem,omitempty"`
 }
 
 type DrainPart struct {
@@ -106,7 +116,8 @@ func (o *Operations) begin(op Operation) (Operation, bool, error) {
 		if first, found := o.keys[op.Key]; found {
 			earlier := o.entries[first].operation
 			if earlier.Partition != op.Partition || earlier.Generation != op.Generation || earlier.Kind != op.Kind ||
-				earlier.TimeoutMS != op.TimeoutMS || !slices.Equal(earlier.Partitions, op.Partitions) {
+				earlier.TimeoutMS != op.TimeoutMS || earlier.CopyPath != op.CopyPath ||
+				!slices.Equal(earlier.Partitions, op.Partitions) {
 				return Operation{}, false, ErrConflict
 			}
 			return earlier, true, nil

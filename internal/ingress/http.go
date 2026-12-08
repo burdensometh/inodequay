@@ -92,6 +92,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+partition+"/rotate", s.rotate)
 	s.mux.HandleFunc("POST "+partition+"/barrier/hold", s.hold)
 	s.mux.HandleFunc("POST "+partition+"/barrier/resume", s.resume)
+	s.registerRecoveryRoutes()
 	s.mux.HandleFunc("POST /v1/drains", s.drain)
 	s.mux.HandleFunc("GET /v1/operations", s.operations)
 	s.mux.HandleFunc("GET /v1/operations/{id}", s.operation)

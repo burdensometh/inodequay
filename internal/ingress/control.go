@@ -15,6 +15,9 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request) {
 	if !noQuery(w, r) {
 		return
 	}
+	if s.maybeRecoverFromRotate(w, r) {
+		return
+	}
 	var body control.RotationRequest
 	if err := decodeBody(w, r, maxControlBody, &body); err != nil {
 		replyError(w, err)

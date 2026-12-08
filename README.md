@@ -44,6 +44,37 @@ The daemon keeps writing the open inode until a publish operation runs. Publishi
 
 To deliberately defer one data sync, send an empty POST to `/v1/partitions/north/barrier/hold`. Its returned `id` is the input to `POST /v1/partitions/north/barrier/resume`. While held, a write may already be observable in its file, but receipt progress stays at the prior prefix. The `gate.arrived` field shows that a write reached the hold. A drain places a marker in each selected queue and reports completion for each partition. The daemon releases holds during graceful shutdown and drains admitted work within the configured grace period.
 
+## Recover a copytruncated output
+
+Some field rotation tools (for example `copytruncate`) copy the live log to a rotation artifact and then truncate the original path in place. The pathname and inode do not change, so the service's generation pin under `objects/<partition>/` is a hard link to the same inode and is truncated as well. The next sample write fails the size check against the confirmed receipt extent and freezes that partition with a `storage_fault`; reads and audit of the confirmed samples then fail with checksum or EOF errors. Other partitions keep confirming because each lane has its own queue and descriptors.
+
+When the pre-truncation copy is complete, recover the confirmed prefix inside the still-running process instead of restarting (a restart would correctly refuse the truncated generation):
+
+```sh
+cp "$work/live/north.log" "$work/north.rotation-copy.log"
+: > "$work/live/north.log"
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"key":"north-copy-recovery","expected_generation":1,"copy_path":"'"$work"'/north.rotation-copy.log"}' \
+  "$url/v1/partitions/north/recover-copy"
+```
+
+The request is a tracked operation like `rotate`: it returns `202` with a `Location`; poll `GET /v1/operations/{id}` until `status` is `succeeded` or `failed`. The recovery job runs on that partition's serial writer queue, so it is ordered with admitted writes and never blocks other partitions.
+
+Before any mutation the daemon verifies, for every confirmed sample of the active generation, that the copy contains the exact recorded byte extent and that the SHA-256 receipt hash and decoded sequence match. It also confirms the live path still resolves to the installed generation inode and that the truncated inode is empty. On success it writes the verified confirmed extent back through the generation pin (the same inode as the live pathname), syncs the file, re-runs full receipt verification, clears the partition fault and records a `copy_recovered` event and `copy_recoveries_total` counter. The ledger and generation identity are unchanged: the partition continues at the next sequence number on the same generation, and the repair is durable across a later restart. A repeated recovery after success is an idempotent `already_intact` no-op (`changed: false`).
+
+Ambiguous scenes are rejected without touching the live file, the copy or the ledger; the operation `problem.code` is one of:
+
+| Code | Condition |
+|---|---|
+| `copy_incomplete` | The copy ends before a confirmed extent: it is missing one or more records. |
+| `copy_content_mismatch` | A confirmed extent in the copy fails its hash, framing or sequence check: the copy content changed. |
+| `external_bytes_after_truncation` | The truncated live inode already holds bytes that do not match the confirmed prefix (an external writer or a later scene); the contaminated scene is preserved. |
+| `copy_unavailable` | The copy path is missing, not a regular file, or unreadable. |
+| `stale_generation` | `expected_generation` does not match the installed generation. |
+| `identity_changed` / `live_path_unavailable` | The live path no longer names the installed inode or is not a regular file. |
+
+On any rejection, preserve the reported files and resolve the rotation scene out of band; reissue the recovery only with a verified complete copy or an emptied, untouched live inode.
+
 ## API surfaces
 
 Paths under `/v1/partitions/{name}` use the same local service listener.
@@ -63,6 +94,7 @@ Paths under `/v1/partitions/{name}` use the same local service listener.
 | `GET …/export?after=0&through=2` | NDJSON manifest, verified sample rows and a terminal completion or error record |
 | `GET …/events?after=0&limit=64` | Process-local events with explicit gap detection |
 | `POST …/rotate`, `POST …/barrier/hold`, `POST …/barrier/resume` | Partition controls |
+| `POST …/recover-copy` | Recover a copy-then-truncate rotation from a complete external copy |
 | `POST /v1/drains`, `GET /v1/operations/{id}?wait_ms=100` | Start a drain or inspect a tracked operation |
 
 ## Inspect and recover

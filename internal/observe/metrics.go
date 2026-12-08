@@ -35,6 +35,7 @@ var metrics = []metric{
 	{"data_barriers_total", "Data sync attempts since process start.", "counter", func(p Partition) uint64 { return p.Counters.DataSyncs }},
 	{"receipt_commits_total", "Successful batch receipt syncs since process start.", "counter", func(p Partition) uint64 { return p.Counters.ReceiptCommits }},
 	{"rotations_total", "Output generations published since process start.", "counter", func(p Partition) uint64 { return p.Counters.Rotations }},
+	{"copy_recoveries_total", "Copytruncate recoveries completed in-process since process start.", "counter", func(p Partition) uint64 { return p.Counters.CopyRecoveries }},
 	{"committed_bytes_total", "Data bytes confirmed since process start.", "counter", func(p Partition) uint64 { return p.Counters.BytesCommitted }},
 	{"data_sync_last_nanoseconds", "Duration of the most recent data sync.", "gauge", func(p Partition) uint64 { return p.Counters.LastDataSyncNS }},
 	{"data_sync_max_nanoseconds", "Maximum observed data sync duration.", "gauge", func(p Partition) uint64 { return p.Counters.MaxDataSyncNS }},

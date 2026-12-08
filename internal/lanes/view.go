@@ -22,6 +22,7 @@ type runtimeView struct {
 	fault     string
 	changed   time.Time
 	installed receipt.Generation
+	recovery  *CopyRecoveryReport
 }
 
 type Counters struct {
@@ -34,6 +35,7 @@ type Counters struct {
 	DataSyncs        uint64 `json:"data_syncs"`
 	ReceiptCommits   uint64 `json:"receipt_commits"`
 	Rotations        uint64 `json:"rotations"`
+	CopyRecoveries   uint64 `json:"copy_recoveries"`
 	BytesCommitted   uint64 `json:"bytes_committed"`
 	LastDataSyncNS   uint64 `json:"last_data_sync_ns"`
 	MaxDataSyncNS    uint64 `json:"max_data_sync_ns"`
@@ -49,6 +51,7 @@ type counters struct {
 	dataSyncs        atomic.Uint64
 	receiptCommits   atomic.Uint64
 	rotations        atomic.Uint64
+	copyRecoveries   atomic.Uint64
 	bytesCommitted   atomic.Uint64
 	lastDataSyncNS   atomic.Uint64
 	maxDataSyncNS    atomic.Uint64
@@ -65,6 +68,7 @@ func (c *counters) snapshot() Counters {
 		DataSyncs:        c.dataSyncs.Load(),
 		ReceiptCommits:   c.receiptCommits.Load(),
 		Rotations:        c.rotations.Load(),
+		CopyRecoveries:   c.copyRecoveries.Load(),
 		BytesCommitted:   c.bytesCommitted.Load(),
 		LastDataSyncNS:   c.lastDataSyncNS.Load(),
 		MaxDataSyncNS:    c.maxDataSyncNS.Load(),
@@ -89,19 +93,39 @@ type Startup struct {
 	SamplesChecked     uint64           `json:"samples_checked"`
 }
 
+// CopyRecoveryReport describes the last copytruncate recovery attempt on a
+// partition. It is process-local state (the durable receipt ledger is unchanged
+// by a successful in-place repair).
+type CopyRecoveryReport struct {
+	At             time.Time         `json:"at"`
+	Kind           string            `json:"kind"` // restored | already_intact | rejected
+	CopyPath       string            `json:"copy_path"`
+	Generation     uint64            `json:"generation"`
+	ExpectedGen    uint64            `json:"expected_generation,omitempty"`
+	SamplesChecked uint64            `json:"samples_checked"`
+	BytesRestored  int64             `json:"bytes_restored"`
+	CopyIdentity   *receipt.Identity `json:"copy_identity,omitempty"`
+	CopySize       int64             `json:"copy_size,omitempty"`
+	Changed        bool              `json:"changed"`
+	OK             bool              `json:"ok"`
+	ProblemCode    string            `json:"problem_code,omitempty"`
+	Message        string            `json:"message,omitempty"`
+}
+
 type Snapshot struct {
-	Partition     string             `json:"partition"`
-	QueueDepth    int                `json:"queue_depth"`
-	QueueCapacity int                `json:"queue_capacity"`
-	Accepting     bool               `json:"accepting"`
-	Receipt       receipt.State      `json:"receipt"`
-	Installed     receipt.Generation `json:"installed"`
-	Phase         Phase              `json:"phase"`
-	ChangedAt     time.Time          `json:"changed_at"`
-	Fault         string             `json:"fault,omitempty"`
-	Gate          GateView           `json:"gate"`
-	Counters      Counters           `json:"counters"`
-	Startup       Startup            `json:"startup"`
+	Partition     string              `json:"partition"`
+	QueueDepth    int                 `json:"queue_depth"`
+	QueueCapacity int                 `json:"queue_capacity"`
+	Accepting     bool                `json:"accepting"`
+	Receipt       receipt.State       `json:"receipt"`
+	Installed     receipt.Generation  `json:"installed"`
+	Phase         Phase               `json:"phase"`
+	ChangedAt     time.Time           `json:"changed_at"`
+	Fault         string              `json:"fault,omitempty"`
+	Recovery      *CopyRecoveryReport `json:"copy_recovery,omitempty"`
+	Gate          GateView            `json:"gate"`
+	Counters      Counters            `json:"counters"`
+	Startup       Startup             `json:"startup"`
 }
 
 func (l *Lane) setPhase(name string, seq uint64, operation string) {
@@ -124,6 +148,7 @@ func (l *Lane) Snapshot() Snapshot {
 		Phase:         l.runtime.phase,
 		ChangedAt:     l.runtime.changed,
 		Fault:         l.runtime.fault,
+		Recovery:      l.runtime.recovery,
 		Gate:          l.gate.snapshot(),
 		Counters:      l.counts.snapshot(),
 		Startup:       l.startup,

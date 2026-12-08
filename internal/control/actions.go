@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,54 @@ func (o *Operations) Rotate(partition string, input RotationRequest) (Operation,
 			out.Result = &result.State
 			out.Changed = result.Changed
 			out.Problem = problem(result.Err)
+		})
+	}()
+	return op, nil
+}
+
+// RecoverCopy runs an in-process copytruncate recovery on one partition. The
+// validation and repair execute on the lane's serial queue; the operation is
+// tracked like rotate and drain.
+func (o *Operations) RecoverCopy(partition string, input CopyRecoveryRequest) (Operation, error) {
+	input.CopyPath = strings.TrimSpace(input.CopyPath)
+	if input.CopyPath == "" {
+		return Operation{}, fmt.Errorf("%w: copy_path is required", ErrInput)
+	}
+	lane, err := o.group.Lane(partition)
+	if err != nil {
+		return Operation{}, err
+	}
+	op, duplicate, err := o.begin(Operation{
+		Key:        input.Key,
+		Kind:       "recover_copy",
+		Partition:  partition,
+		Generation: input.ExpectedGeneration,
+		CopyPath:   input.CopyPath,
+	})
+	if err != nil || duplicate {
+		return op, err
+	}
+	reached, err := lane.RecoverCopy(lanes.CopyRecovery{
+		Ticket:             op.ID,
+		ExpectedGeneration: input.ExpectedGeneration,
+		CopyPath:           input.CopyPath,
+	})
+	if err != nil {
+		op = o.finish(op.ID, func(out *Operation) {
+			out.Problem = problem(err)
+		})
+		return op, nil
+	}
+	go func() {
+		result := <-reached
+		o.finish(op.ID, func(out *Operation) {
+			out.Result = &result.State
+			out.Changed = result.Report.Changed
+			out.Recovery = &result.Report
+			if p := problem(result.Err); p != nil {
+				out.Problem = p
+				result.Report.ProblemCode = p.Code
+			}
 		})
 	}()
 	return op, nil
@@ -190,6 +239,14 @@ func problem(err error) *Problem {
 		code = "live_path_unavailable"
 	case errors.Is(err, spool.ErrNotEmpty):
 		code = "nonempty_replacement"
+	case errors.Is(err, spool.ErrCopyIncomplete):
+		code = "copy_incomplete"
+	case errors.Is(err, spool.ErrCopyMismatch):
+		code = "copy_content_mismatch"
+	case errors.Is(err, spool.ErrCopyUnavailable):
+		code = "copy_unavailable"
+	case errors.Is(err, spool.ErrExternalBytes):
+		code = "external_bytes_after_truncation"
 	case errors.Is(err, receipt.ErrExhausted):
 		code = "ledger_full"
 	}
