@@ -11,6 +11,7 @@ import (
 
 type Rotation struct {
 	Ticket             string
+	Key                string
 	ExpectedGeneration uint64
 }
 
@@ -26,46 +27,56 @@ func (l *Lane) Rotate(input Rotation) (<-chan RotationResult, error) {
 	}
 	done := make(chan RotationResult, 1)
 	if err := l.enqueue(func() {
-		changed, err := l.rotate(input)
-		done <- RotationResult{Changed: changed, Err: err, State: l.ledger.State()}
+		changed, observed, err := l.rotate(input)
+		state := l.ledger.State()
+		l.recordRotationOutcome(input, state, observed, err)
+		done <- RotationResult{Changed: changed, Err: err, State: state}
 		close(done)
 	}); err != nil {
+		// The attempt never reached the serialized partition job (queue full
+		// or draining); still preserve the rejection in the duty record.
+		l.recordRotationRejected(input, l.ledger.State(), nil, err)
 		return nil, err
 	}
 	return done, nil
 }
 
-func (l *Lane) rotate(input Rotation) (bool, error) {
+// rotate performs one fenced rotation while holding the partition job. It
+// returns the live-path observation made at the decision point so the duty
+// record can preserve the scope exactly as it was when the outcome was decided.
+func (l *Lane) rotate(input Rotation) (bool, *spool.PathState, error) {
 	state := l.ledger.State()
 	if input.ExpectedGeneration != state.Generation.Number {
-		return false, fmt.Errorf("%w: now %d", ErrStale, state.Generation.Number)
+		return false, nil, fmt.Errorf("%w: now %d", ErrStale, state.Generation.Number)
 	}
 	if err := l.failed(); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if state.Generation.Number >= receipt.MaxGenerations {
-		return false, receipt.ErrExhausted
+		return false, nil, receipt.ErrExhausted
 	}
 	defer l.setPhase("idle", 0, "")
 	l.setPhase("rotation_prepare", 0, input.Ticket)
 	path, err := l.paths.InspectLive()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
+	observed := path
 	if path.Kind != "regular" {
-		return false, fmt.Errorf("%w: %s", spool.ErrPath, path.Kind)
+		return false, &observed, fmt.Errorf("%w: %s", spool.ErrPath, path.Kind)
 	}
 	if path.Identity == state.Generation.Identity {
-		return false, ErrNoChange
+		return false, &observed, ErrNoChange
 	}
 	if l.ledger.HasIdentity(path.Identity) {
-		return false, spool.ErrIdentity
+		return false, &observed, spool.ErrIdentity
 	}
 	candidate, err := l.paths.Prepare(state.Generation.Number + 1)
 	if err != nil {
-		return false, err
+		return false, &observed, err
 	}
-	return l.publish(candidate, state, input.Ticket)
+	changed, err := l.publish(candidate, state, input.Ticket)
+	return changed, &observed, err
 }
 
 func (l *Lane) publish(candidate *spool.Object, old receipt.State, ticket string) (bool, error) {
@@ -104,9 +115,10 @@ func (l *Lane) publish(candidate *spool.Object, old receipt.State, ticket string
 	l.runtime.changed = time.Now().UTC()
 	l.runtime.mu.Unlock()
 	if err := previous.Close(); err != nil {
-		l.events.add("retired_close_error", l.ledger.State(), err.Error())
+		l.events.add(EventRetiredCloseError, l.ledger.State(), err.Error())
 	}
 	l.counts.rotations.Add(1)
-	l.events.add("rotated", l.ledger.State(), ticket)
+	// The rich "rotated" duty record (generation + real identity + scope) is
+	// recorded by Rotate's job wrapper once the final state is available.
 	return true, nil
 }

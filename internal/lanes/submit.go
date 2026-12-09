@@ -120,7 +120,7 @@ func (l *Lane) persist(state receipt.State, batch []spool.Encoded) ([]receipt.Re
 	l.counts.committedBatches.Add(1)
 	l.counts.committedSamples.Add(uint64(len(refs)))
 	l.counts.bytesCommitted.Add(uint64(refs[len(refs)-1].End - state.Offset))
-	l.events.add("confirmed", l.ledger.State(), "")
+	l.events.add(EventConfirmed, l.ledger.State(), "")
 	l.notify.signal()
 	return refs, nil
 }

@@ -27,7 +27,7 @@ type Lane struct {
 	accepting atomic.Bool
 	done      chan struct{}
 	closeErr  error
-	events    eventLog
+	events    *eventLog
 	counts    counters
 	runtime   runtimeView
 	notify    notifications
@@ -47,19 +47,25 @@ func Open(paths spool.Partition, cfg Config) (*Lane, error) {
 		ledger.Close()
 		return nil, err
 	}
+	events, err := newEventLog(cfg.EventRetention, paths.Duty)
+	if err != nil {
+		_ = active.Close()
+		_ = ledger.Close()
+		return nil, err
+	}
 	l := &Lane{
 		paths:   paths,
 		ledger:  ledger,
 		active:  active,
 		queue:   make(chan func(), cfg.Queue),
 		done:    make(chan struct{}),
-		events:  newEvents(cfg.EventRetention),
+		events:  events,
 		startup: startup,
 	}
 	l.accepting.Store(true)
 	l.runtime.installed = ledger.State().Generation
 	l.setPhase("idle", 0, "")
-	l.events.add("opened", ledger.State(), "")
+	l.events.add(EventOpened, ledger.State(), "")
 	go l.run()
 	return l, nil
 }
@@ -71,8 +77,8 @@ func (l *Lane) run() {
 	}
 	l.setPhase("closed", 0, "")
 	l.notify.signal()
-	l.events.add("closed", l.ledger.State(), "")
-	l.closeErr = errors.Join(l.active.Close(), l.ledger.Close())
+	l.events.add(EventClosed, l.ledger.State(), "")
+	l.closeErr = errors.Join(l.active.Close(), l.events.close(), l.ledger.Close())
 }
 
 func (l *Lane) enqueue(fn func()) error {
@@ -112,7 +118,7 @@ func (l *Lane) Wait(ctx context.Context) error {
 func (l *Lane) Hold() (GateView, error) {
 	view, err := l.gate.hold()
 	if err == nil {
-		l.events.add("barrier_held", l.ledger.State(), "")
+		l.events.add(EventBarrierHeld, l.ledger.State(), "")
 	}
 	return view, err
 }
@@ -120,7 +126,7 @@ func (l *Lane) Hold() (GateView, error) {
 func (l *Lane) Resume(id uint64) (GateView, error) {
 	view, err := l.gate.resume(id)
 	if err == nil {
-		l.events.add("barrier_released", l.ledger.State(), "")
+		l.events.add(EventBarrierReleased, l.ledger.State(), "")
 	}
 	return view, err
 }
@@ -139,7 +145,7 @@ func (l *Lane) fail(err error) error {
 	l.runtime.fault = err.Error()
 	l.runtime.changed = time.Now().UTC()
 	l.runtime.mu.Unlock()
-	l.events.add("storage_fault", l.ledger.State(), err.Error())
+	l.events.add(EventStorageFault, l.ledger.State(), err.Error())
 	l.notify.signal()
 	return fmt.Errorf("%w: %v", ErrFaulted, err)
 }

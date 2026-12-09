@@ -40,7 +40,7 @@ func OpenRoot(dir string) (*Root, error) {
 		lock.Close()
 		return nil, fmt.Errorf("lock data root: %w", err)
 	}
-	for _, name := range []string{"live", "objects", "receipts"} {
+	for _, name := range []string{"live", "objects", "receipts", "duty"} {
 		if err := ensureDirectory(filepath.Join(absolute, name)); err != nil {
 			lock.Close()
 			return nil, err
@@ -65,6 +65,7 @@ func (r *Root) Partition(name string) (Partition, error) {
 		Name:    name,
 		Live:    filepath.Join(r.base, "live", name+".log"),
 		Ledger:  filepath.Join(r.base, "receipts", name+".iqr"),
+		Duty:    filepath.Join(r.base, "duty", name+".iqe"),
 		objects: filepath.Join(r.base, "objects", name),
 	}
 	if err := ensureDirectory(p.objects); err != nil {
@@ -80,6 +81,7 @@ type Partition struct {
 	Name    string
 	Live    string
 	Ledger  string
+	Duty    string
 	objects string
 }
 

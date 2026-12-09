@@ -58,6 +58,7 @@ func (r *Root) Existing(name string) (Partition, error) {
 		Name:    name,
 		Live:    filepath.Join(r.base, "live", name+".log"),
 		Ledger:  filepath.Join(r.base, "receipts", name+".iqr"),
+		Duty:    filepath.Join(r.base, "duty", name+".iqe"),
 		objects: filepath.Join(r.base, "objects", name),
 	}
 	for _, folder := range []string{filepath.Dir(p.Live), filepath.Dir(p.Ledger), filepath.Dir(p.objects), p.objects} {

@@ -2,15 +2,12 @@ package control
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"inodequay/internal/lanes"
-	"inodequay/internal/receipt"
-	"inodequay/internal/spool"
 )
 
 const (
@@ -36,7 +33,11 @@ func (o *Operations) Rotate(partition string, input RotationRequest) (Operation,
 	if err != nil || duplicate {
 		return op, err
 	}
-	reached, err := lane.Rotate(lanes.Rotation{Ticket: op.ID, ExpectedGeneration: input.ExpectedGeneration})
+	reached, err := lane.Rotate(lanes.Rotation{
+		Ticket:             op.ID,
+		Key:                input.Key,
+		ExpectedGeneration: input.ExpectedGeneration,
+	})
 	if err != nil {
 		op = o.finish(op.ID, func(out *Operation) {
 			out.Problem = problem(err)
@@ -170,28 +171,6 @@ func problem(err error) *Problem {
 	if err == nil {
 		return nil
 	}
-	code := "internal_error"
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		code = "deadline"
-	case errors.Is(err, lanes.ErrStale):
-		code = "stale_generation"
-	case errors.Is(err, lanes.ErrNoChange):
-		code = "already_active"
-	case errors.Is(err, lanes.ErrBusy):
-		code = "queue_full"
-	case errors.Is(err, lanes.ErrClosing):
-		code = "closing"
-	case errors.Is(err, lanes.ErrFaulted):
-		code = "storage_fault"
-	case errors.Is(err, spool.ErrIdentity):
-		code = "identity_changed"
-	case errors.Is(err, spool.ErrPath):
-		code = "live_path_unavailable"
-	case errors.Is(err, spool.ErrNotEmpty):
-		code = "nonempty_replacement"
-	case errors.Is(err, receipt.ErrExhausted):
-		code = "ledger_full"
-	}
-	return &Problem{Code: code, Message: err.Error()}
+	code, message := lanes.ClassifyProblem(err)
+	return &Problem{Code: code, Message: message}
 }

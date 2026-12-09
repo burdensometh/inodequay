@@ -58,7 +58,7 @@ func parse(args []string, output io.Writer) (config, error) {
 	flags.StringVar(&cfg.DataDir, "data", cfg.DataDir, "owned data directory")
 	flags.StringVar(&partitions, "partitions", strings.Join(cfg.Partitions, ","), "comma-delimited partition names")
 	flags.IntVar(&cfg.Queue, "queue", cfg.Queue, "maximum waiting jobs per partition")
-	flags.IntVar(&cfg.EventRetention, "events", cfg.EventRetention, "runtime events retained per partition")
+	flags.IntVar(&cfg.EventRetention, "events", cfg.EventRetention, "duty events retained per partition (durable across restart within the window)")
 	flags.IntVar(&cfg.Operations, "operations", cfg.Operations, "operation history capacity")
 	flags.IntVar(&cfg.HTTPPerPartition, "http-per-partition", cfg.HTTPPerPartition, "HTTP submissions admitted per partition")
 	flags.IntVar(&cfg.HTTPObservers, "http-observers", cfg.HTTPObservers, "concurrent disk and wait observations")
