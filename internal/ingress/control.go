@@ -28,6 +28,23 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request) {
 	sendOperation(w, op, true)
 }
 
+func (s *Server) recover(w http.ResponseWriter, r *http.Request) {
+	if !noQuery(w, r) {
+		return
+	}
+	var body control.RecoverRequest
+	if err := decodeBody(w, r, maxControlBody, &body); err != nil {
+		replyError(w, err)
+		return
+	}
+	op, err := s.control.Recover(r.PathValue("partition"), body)
+	if err != nil {
+		replyError(w, err)
+		return
+	}
+	sendOperation(w, op, true)
+}
+
 func (s *Server) drain(w http.ResponseWriter, r *http.Request) {
 	if !noQuery(w, r) {
 		return

@@ -38,6 +38,12 @@ type DrainRequest struct {
 	TimeoutMS  int      `json:"timeout_ms,omitempty"`
 }
 
+type RecoverRequest struct {
+	Generation uint64 `json:"generation"`
+	Path       string `json:"path"`
+	Key        string `json:"key,omitempty"`
+}
+
 type Problem struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -55,9 +61,17 @@ type Operation struct {
 	At         time.Time      `json:"at"`
 	FinishedAt *time.Time     `json:"finished_at,omitempty"`
 	Result     *receipt.State `json:"receipt,omitempty"`
+	Recovery   *RecoveryView  `json:"recovery,omitempty"`
 	Changed    bool           `json:"changed"`
 	Drain      []DrainPart    `json:"drain,omitempty"`
 	Problem    *Problem       `json:"problem,omitempty"`
+}
+
+type RecoveryView struct {
+	Generation uint64           `json:"generation"`
+	Path       string           `json:"path"`
+	Identity   receipt.Identity `json:"identity"`
+	Recovered  bool             `json:"recovered"`
 }
 
 type DrainPart struct {
@@ -106,7 +120,8 @@ func (o *Operations) begin(op Operation) (Operation, bool, error) {
 		if first, found := o.keys[op.Key]; found {
 			earlier := o.entries[first].operation
 			if earlier.Partition != op.Partition || earlier.Generation != op.Generation || earlier.Kind != op.Kind ||
-				earlier.TimeoutMS != op.TimeoutMS || !slices.Equal(earlier.Partitions, op.Partitions) {
+				earlier.TimeoutMS != op.TimeoutMS || !slices.Equal(earlier.Partitions, op.Partitions) ||
+				recoveryPath(earlier.Recovery) != recoveryPath(op.Recovery) {
 				return Operation{}, false, ErrConflict
 			}
 			return earlier, true, nil
@@ -128,6 +143,13 @@ func (o *Operations) begin(op Operation) (Operation, bool, error) {
 		o.keys[op.Key] = id
 	}
 	return op, false, nil
+}
+
+func recoveryPath(view *RecoveryView) string {
+	if view == nil {
+		return ""
+	}
+	return view.Path
 }
 
 func newOperationID() (string, error) {

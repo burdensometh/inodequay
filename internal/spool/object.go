@@ -123,7 +123,7 @@ func (p Partition) OpenGeneration(g receipt.Generation, write bool) (*Object, er
 	}
 	f, err := openRegular(p.object(g.Number), flags, 0)
 	if err != nil {
-		return nil, fmt.Errorf("%w: generation %d: %v", ErrData, g.Number, err)
+		return nil, fmt.Errorf("%w: generation %d: %w", ErrData, g.Number, err)
 	}
 	id, _, err := statFile(f)
 	if err != nil || id != g.Identity {
@@ -131,6 +131,61 @@ func (p Partition) OpenGeneration(g receipt.Generation, write bool) (*Object, er
 		return nil, fmt.Errorf("%w: generation %d identity mismatch", ErrData, g.Number)
 	}
 	return &Object{file: f, Number: g.Number, Identity: id}, nil
+}
+
+// AdoptArchive re-pins the object currently reachable at path as the private
+// hard link for generation g. The object must match the generation's recorded
+// device/inode pair, so a bytes-identical copy is rejected. It must also be
+// exactly the confirmed extent, so any appended tail is treated as altered
+// content, and verify must confirm every confirmed sample, so a rewritten
+// original is rejected too. Nothing is linked until all checks pass.
+func (p Partition) AdoptArchive(path string, g receipt.Generation, offset int64, verify func(*Object) error) error {
+	f, err := openRegular(path, syscall.O_RDONLY, 0)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrObject, err)
+	}
+	fail := func(err error) error {
+		return errors.Join(err, f.Close())
+	}
+	id, size, err := statFile(f)
+	if err != nil {
+		return fail(err)
+	}
+	if id != g.Identity {
+		return fail(fmt.Errorf("%w: generation %d inode is device %d inode %d, not device %d inode %d",
+			ErrObject, g.Number, id.Device, id.Inode, g.Identity.Device, g.Identity.Inode))
+	}
+	if size != offset {
+		return fail(fmt.Errorf("%w: generation %d is %d bytes, not the confirmed extent %d",
+			ErrObject, g.Number, size, offset))
+	}
+	candidate := &Object{file: f, Number: g.Number, Identity: id}
+	if verify != nil {
+		if err := verify(candidate); err != nil {
+			return fail(fmt.Errorf("%w: generation %d: %v", ErrObject, g.Number, err))
+		}
+	}
+	key := p.object(g.Number)
+	if err := os.Link(path, key); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return fail(fmt.Errorf("pin recovered generation %d: %w", g.Number, err))
+		}
+		info, statErr := os.Lstat(key)
+		if statErr != nil {
+			return fail(statErr)
+		}
+		pinID, _, statErr := identity(info)
+		if statErr != nil || pinID != id {
+			return fail(fmt.Errorf("%w: generation %d pin belongs to another inode", ErrObject, g.Number))
+		}
+	}
+	if err := syncDir(filepath.Dir(p.Live)); err != nil {
+		return fail(errors.Join(err, p.RemovePin(g.Number)))
+	}
+	if err := syncDir(p.objects); err != nil {
+		return fail(errors.Join(err, p.RemovePin(g.Number)))
+	}
+	return f.Close()
 }
 
 func (o *Object) Stat() (int64, error) {

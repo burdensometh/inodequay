@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
@@ -25,6 +26,7 @@ type Ledger struct {
 	closed   bool
 	readOnly bool
 	recovery Recovery
+	absent   map[uint64]struct{}
 }
 
 func Open(path string) (*Ledger, error) {
@@ -177,6 +179,35 @@ func (l *Ledger) HasIdentity(identity Identity) bool {
 	defer l.mu.RUnlock()
 	_, ok := l.view.identities[identity]
 	return ok
+}
+
+// MarkAbsent records a sealed generation whose pinned object is no longer
+// reachable from the data root so it can be surfaced and recovered online.
+func (l *Ledger) MarkAbsent(generation uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.absent == nil {
+		l.absent = make(map[uint64]struct{})
+	}
+	l.absent[generation] = struct{}{}
+}
+
+// ClearAbsent forgets a generation once its object has been re-pinned.
+func (l *Ledger) ClearAbsent(generation uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.absent, generation)
+}
+
+func (l *Ledger) Absent() []uint64 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]uint64, 0, len(l.absent))
+	for number := range l.absent {
+		out = append(out, number)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 func (l *Ledger) CheckCapacity(records int) error {

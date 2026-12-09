@@ -148,6 +148,9 @@ func (p *Partition) classify() {
 	if p.Fault != "" {
 		p.note("storage_fault", "error", p.Fault)
 	}
+	if len(p.Absent) > 0 {
+		p.note("absent_history", "warning", fmt.Sprintf("sealed generations %v lack a pinned object; recover them online", p.Absent))
+	}
 	if p.Gate.Held && p.Gate.Arrived {
 		p.note("barrier_waiting", "warning", fmt.Sprintf("sample %d is waiting at the data barrier", p.Phase.Sequence))
 	} else if p.Gate.Held {

@@ -1,7 +1,9 @@
 package lanes
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"inodequay/internal/receipt"
@@ -15,14 +17,28 @@ func restore(paths spool.Partition, ledger *receipt.Ledger) (*spool.Object, Star
 	if err != nil {
 		return nil, startup, err
 	}
+	lost := make([]uint64, 0)
 	for i, b := range generations {
 		active := i == len(generations)-1
 		checked, err := checkObject(paths, ledger, b, active)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if active {
+					// The active generation must be present: without it the
+					// daemon cannot resume the confirmed prefix.
+					return nil, startup, err
+				}
+				ledger.MarkAbsent(b.Generation.Number)
+				lost = append(lost, b.Generation.Number)
+				continue
+			}
 			return nil, startup, err
 		}
 		startup.SamplesChecked += checked
 		startup.GenerationsChecked++
+	}
+	if len(lost) > 0 {
+		startup.AbsentGenerations = lost
 	}
 	if err := ledger.RepairTail(); err != nil {
 		return nil, startup, fmt.Errorf("repair receipt tail: %w", err)

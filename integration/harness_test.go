@@ -229,6 +229,7 @@ type laneView struct {
 	Startup struct {
 		DataTailBytes int64 `json:"data_tail_bytes"`
 	}
+	Absent []uint64 `json:"absent_generations"`
 }
 
 func (l *live) inspect(t *testing.T, path string) laneView {
@@ -255,6 +256,12 @@ type opView struct {
 			Receipt struct{ Through uint64 }
 		}
 		Problem *struct{ Code string }
+	}
+	Recovery *struct {
+		Generation uint64
+		Path       string
+		Identity   inode
+		Recovered  bool
 	}
 }
 

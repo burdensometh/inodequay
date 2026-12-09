@@ -17,6 +17,7 @@ var (
 	ErrIdentity = errors.New("file identity changed")
 	ErrNotEmpty = errors.New("replacement file is not empty")
 	ErrData     = errors.New("spool data inconsistent with receipts")
+	ErrObject   = errors.New("archive object does not match confirmed history")
 )
 
 type Root struct {
@@ -85,6 +86,11 @@ type Partition struct {
 
 func (p Partition) object(number uint64) string {
 	return filepath.Join(p.objects, fmt.Sprintf("%020d.log", number))
+}
+
+// ObjectPath is the private hard link that pins a published generation.
+func (p Partition) ObjectPath(number uint64) string {
+	return p.object(number)
 }
 
 func ensureDirectory(path string) error {

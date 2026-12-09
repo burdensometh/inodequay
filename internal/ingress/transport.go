@@ -72,6 +72,8 @@ func errorStatus(err error) (int, string) {
 		return 404, "operation_not_found"
 	case errors.Is(err, receipt.ErrNotFound):
 		return 404, "receipt_not_found"
+	case errors.Is(err, spool.ErrObject):
+		return 409, "archive_mismatch"
 	case errors.Is(err, lanes.ErrGap):
 		return 409, "sequence_gap"
 	case errors.Is(err, lanes.ErrConflict):

@@ -42,6 +42,20 @@ Poll the operation URL in the response's `Location` header until it completes. I
 
 The daemon keeps writing the open inode until a publish operation runs. Publishing is ordered with admitted writes on that partition. `expected_generation` fences commands based on the published generation. The operation looks up the replacement when it executes, so another external rename can create a fresh mismatch. Operation keys deduplicate requests while retained in the in-process receipt cache. A successful publication can also be read by operation ID from the partition's durable handoff history.
 
+## Recover an archived generation
+
+The service pins each published generation with a private hard link under `objects/<partition>/`. If that pin is lost during maintenance while the original object still exists elsewhere, sealed history reads fail even though the current generation keeps collecting samples. `GET /v1/partitions/north` reports the missing generations in `absent_generations` and an `absent_history` finding; the process still starts if only sealed generations are missing and refuses to start only when the active generation itself is gone.
+
+Re-adopt the original object in place. Supply the generation number and the path of the archived file:
+
+```sh
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"generation":1,"path":"/srv/archive/north-1.log"}' \
+  "$url/v1/partitions/north/recover"
+```
+
+The recovery runs on the partition's serial queue, ordered with admitted writes. It succeeds only when the path resolves to the very device and inode recorded for that generation, its size equals the confirmed extent, and every confirmed sample still matches its receipt hash. A bytes-identical copy carries a different inode and is refused, as is an original whose contents were rewritten or whose size changed. On success the object is re-pinned and history checks and later `serve` processes read the old generation again. Nothing is linked until every check passes, and the current generation, its live identity and the confirmed prefix are untouched.
+
 To deliberately defer one data sync, send an empty POST to `/v1/partitions/north/barrier/hold`. Its returned `id` is the input to `POST /v1/partitions/north/barrier/resume`. While held, a write may already be observable in its file, but receipt progress stays at the prior prefix. The `gate.arrived` field shows that a write reached the hold. A drain places a marker in each selected queue and reports completion for each partition. The daemon releases holds during graceful shutdown and drains admitted work within the configured grace period.
 
 ## API surfaces
@@ -63,11 +77,12 @@ Paths under `/v1/partitions/{name}` use the same local service listener.
 | `GET …/export?after=0&through=2` | NDJSON manifest, verified sample rows and a terminal completion or error record |
 | `GET …/events?after=0&limit=64` | Process-local events with explicit gap detection |
 | `POST …/rotate`, `POST …/barrier/hold`, `POST …/barrier/resume` | Partition controls |
+| `POST …/recover` | Re-adopt an archived sealed generation from its original inode |
 | `POST /v1/drains`, `GET /v1/operations/{id}?wait_ms=100` | Start a drain or inspect a tracked operation |
 
 ## Inspect and recover
 
-The generation links live under `objects/<partition>/` and receipt ledgers under `receipts/`. Receipt frames contain a version, length, checksum and either a generation publication or a contiguous batch. A successful sample request follows data-file sync and then receipt-file sync. On startup, complete receipt frames determine the durable prefix. The daemon verifies every referenced record before trimming a partial receipt frame or data past the final confirmed extent of the active generation. A corrupt complete frame, missing generation or corrupt confirmed sample stops startup and preserves the damaged object.
+The generation links live under `objects/<partition>/` and receipt ledgers under `receipts/`. Receipt frames contain a version, length, checksum and either a generation publication or a contiguous batch. A successful sample request follows data-file sync and then receipt-file sync. On startup, complete receipt frames determine the durable prefix. The daemon verifies every referenced record before trimming a partial receipt frame or data past the final confirmed extent of the active generation. A corrupt complete frame, a missing active generation or a corrupt confirmed sample stops startup and preserves the damaged object. A missing sealed generation does not stop startup; it is reported as absent so it can be recovered online.
 
 After the daemon exits, `bin/inodequay inspect -data "$work"` reports the durable state and any staged tail without changing files. It uses a shared lock and fails while a running daemon owns the root. After a crash, inspect first and then run `serve` against the same root to recover. A receipt sync whose client never saw a reply may be recoverable. Recheck before retransmitting.
 

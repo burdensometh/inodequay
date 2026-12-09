@@ -54,6 +54,48 @@ func (o *Operations) Rotate(partition string, input RotationRequest) (Operation,
 	return op, nil
 }
 
+func (o *Operations) Recover(partition string, input RecoverRequest) (Operation, error) {
+	if input.Generation == 0 {
+		return Operation{}, fmt.Errorf("%w: generation must be positive", ErrInput)
+	}
+	if input.Path == "" {
+		return Operation{}, fmt.Errorf("%w: path is required", ErrInput)
+	}
+	lane, err := o.group.Lane(partition)
+	if err != nil {
+		return Operation{}, err
+	}
+	op, duplicate, err := o.begin(Operation{
+		Key:        input.Key,
+		Kind:       "recover",
+		Partition:  partition,
+		Generation: input.Generation,
+		Recovery:   &RecoveryView{Generation: input.Generation, Path: input.Path},
+	})
+	if err != nil || duplicate {
+		return op, err
+	}
+	reached, err := lane.RecoverArchive(lanes.RecoveryInput{Generation: input.Generation, Path: input.Path})
+	if err != nil {
+		op = o.finish(op.ID, func(out *Operation) {
+			out.Problem = problem(err)
+		})
+		return op, nil
+	}
+	go func() {
+		result := <-reached
+		o.finish(op.ID, func(out *Operation) {
+			out.Changed = result.Changed
+			out.Recovery = &RecoveryView{
+				Generation: result.Generation, Path: result.Path, Identity: result.Identity,
+				Recovered: result.Recovered,
+			}
+			out.Problem = problem(result.Err)
+		})
+	}()
+	return op, nil
+}
+
 func (o *Operations) Drain(input DrainRequest) (Operation, error) {
 	names := slices.Clone(input.Partitions)
 	if len(names) == 0 {
@@ -190,6 +232,8 @@ func problem(err error) *Problem {
 		code = "live_path_unavailable"
 	case errors.Is(err, spool.ErrNotEmpty):
 		code = "nonempty_replacement"
+	case errors.Is(err, spool.ErrObject):
+		code = "archive_mismatch"
 	case errors.Is(err, receipt.ErrExhausted):
 		code = "ledger_full"
 	}

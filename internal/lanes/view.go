@@ -1,6 +1,9 @@
 package lanes
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,6 +37,7 @@ type Counters struct {
 	DataSyncs        uint64 `json:"data_syncs"`
 	ReceiptCommits   uint64 `json:"receipt_commits"`
 	Rotations        uint64 `json:"rotations"`
+	Recoveries       uint64 `json:"recoveries"`
 	BytesCommitted   uint64 `json:"bytes_committed"`
 	LastDataSyncNS   uint64 `json:"last_data_sync_ns"`
 	MaxDataSyncNS    uint64 `json:"max_data_sync_ns"`
@@ -49,6 +53,7 @@ type counters struct {
 	dataSyncs        atomic.Uint64
 	receiptCommits   atomic.Uint64
 	rotations        atomic.Uint64
+	recoveries       atomic.Uint64
 	bytesCommitted   atomic.Uint64
 	lastDataSyncNS   atomic.Uint64
 	maxDataSyncNS    atomic.Uint64
@@ -65,6 +70,7 @@ func (c *counters) snapshot() Counters {
 		DataSyncs:        c.dataSyncs.Load(),
 		ReceiptCommits:   c.receiptCommits.Load(),
 		Rotations:        c.rotations.Load(),
+		Recoveries:       c.recoveries.Load(),
 		BytesCommitted:   c.bytesCommitted.Load(),
 		LastDataSyncNS:   c.lastDataSyncNS.Load(),
 		MaxDataSyncNS:    c.maxDataSyncNS.Load(),
@@ -87,6 +93,7 @@ type Startup struct {
 	DataTailBytes      int64            `json:"data_tail_bytes"`
 	GenerationsChecked int              `json:"generations_checked"`
 	SamplesChecked     uint64           `json:"samples_checked"`
+	AbsentGenerations  []uint64         `json:"absent_generations,omitempty"`
 }
 
 type Snapshot struct {
@@ -102,6 +109,7 @@ type Snapshot struct {
 	Gate          GateView           `json:"gate"`
 	Counters      Counters           `json:"counters"`
 	Startup       Startup            `json:"startup"`
+	Absent        []uint64           `json:"absent_generations"`
 }
 
 func (l *Lane) setPhase(name string, seq uint64, operation string) {
@@ -127,6 +135,7 @@ func (l *Lane) Snapshot() Snapshot {
 		Gate:          l.gate.snapshot(),
 		Counters:      l.counts.snapshot(),
 		Startup:       l.startup,
+		Absent:        l.ledger.Absent(),
 	}
 }
 
@@ -156,5 +165,18 @@ func (l *Lane) OpenHistory(generation uint64) (*spool.Object, receipt.Bounds, er
 		return nil, receipt.Bounds{}, err
 	}
 	f, err := l.paths.OpenGeneration(b.Generation, false)
+	if err != nil {
+		// Sealed history whose pin is gone is recoverable in place; report the
+		// missing object precisely instead of a stale identity mismatch.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, b, fmt.Errorf("%w: generation %d object is missing; recover it at %s",
+				spool.ErrObject, generation, l.paths.ObjectPath(generation))
+		}
+	}
 	return f, b, err
+}
+
+// Absent reports which sealed generations currently lack their pinned object.
+func (l *Lane) Absent() []uint64 {
+	return l.ledger.Absent()
 }
