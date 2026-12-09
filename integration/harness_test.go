@@ -213,6 +213,7 @@ type laneView struct {
 		Generation branch
 		Through    uint64
 		Offset     int64
+		Retired    uint64 `json:"retired_through"`
 	}
 	Gate struct {
 		ID            uint64
@@ -249,6 +250,11 @@ type opView struct {
 		Through    uint64
 		Generation branch
 	}
+	Retirement *struct {
+		Sealed   uint64 `json:"sealed_generation"`
+		Released uint64 `json:"retired_through"`
+		Removed  int    `json:"objects_removed"`
+	} `json:"retirement"`
 	Drain []struct {
 		Partition string
 		Barrier   *struct {

@@ -32,6 +32,15 @@ type RotationRequest struct {
 	ExpectedGeneration uint64 `json:"expected_generation"`
 }
 
+// RetireRequest releases sealed generations numbered at or below
+// SealedGeneration. ExpectedGeneration fences the command on the published
+// active generation so a stale request cannot release the wrong history.
+type RetireRequest struct {
+	Key                string `json:"key,omitempty"`
+	ExpectedGeneration uint64 `json:"expected_generation"`
+	SealedGeneration   uint64 `json:"sealed_generation"`
+}
+
 type DrainRequest struct {
 	Key        string   `json:"key,omitempty"`
 	Partitions []string `json:"partitions"`
@@ -44,20 +53,30 @@ type Problem struct {
 }
 
 type Operation struct {
-	ID         string         `json:"id"`
-	Key        string         `json:"key,omitempty"`
-	Kind       string         `json:"kind"`
-	Status     string         `json:"status"`
-	Partition  string         `json:"partition,omitempty"`
-	Generation uint64         `json:"expected_generation,omitempty"`
-	Partitions []string       `json:"partitions,omitempty"`
-	TimeoutMS  int            `json:"timeout_ms,omitempty"`
-	At         time.Time      `json:"at"`
-	FinishedAt *time.Time     `json:"finished_at,omitempty"`
-	Result     *receipt.State `json:"receipt,omitempty"`
-	Changed    bool           `json:"changed"`
-	Drain      []DrainPart    `json:"drain,omitempty"`
-	Problem    *Problem       `json:"problem,omitempty"`
+	ID               string         `json:"id"`
+	Key              string         `json:"key,omitempty"`
+	Kind             string         `json:"kind"`
+	Status           string         `json:"status"`
+	Partition        string         `json:"partition,omitempty"`
+	Generation       uint64         `json:"expected_generation,omitempty"`
+	SealedGeneration uint64         `json:"sealed_generation,omitempty"`
+	Retire           *RetireResult  `json:"retirement,omitempty"`
+	Partitions       []string       `json:"partitions,omitempty"`
+	TimeoutMS        int            `json:"timeout_ms,omitempty"`
+	At               time.Time      `json:"at"`
+	FinishedAt       *time.Time     `json:"finished_at,omitempty"`
+	Result           *receipt.State `json:"receipt,omitempty"`
+	Changed          bool           `json:"changed"`
+	Drain            []DrainPart    `json:"drain,omitempty"`
+	Problem          *Problem       `json:"problem,omitempty"`
+}
+
+// RetireResult is the durable outcome of a retirement operation: the inclusive
+// sequence prefix that is no longer served and the highest released generation.
+type RetireResult struct {
+	Sealed   uint64 `json:"sealed_generation"`
+	Released uint64 `json:"retired_through"`
+	Removed  int    `json:"objects_removed"`
 }
 
 type DrainPart struct {
@@ -106,6 +125,7 @@ func (o *Operations) begin(op Operation) (Operation, bool, error) {
 		if first, found := o.keys[op.Key]; found {
 			earlier := o.entries[first].operation
 			if earlier.Partition != op.Partition || earlier.Generation != op.Generation || earlier.Kind != op.Kind ||
+				earlier.SealedGeneration != op.SealedGeneration ||
 				earlier.TimeoutMS != op.TimeoutMS || !slices.Equal(earlier.Partitions, op.Partitions) {
 				return Operation{}, false, ErrConflict
 			}

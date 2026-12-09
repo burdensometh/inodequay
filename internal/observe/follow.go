@@ -50,6 +50,9 @@ func (s *Service) Follow(name string, after uint64, limit, waitMS int) (FollowPl
 	if after > st.Through {
 		return FollowPlan{}, nil, fmt.Errorf("%w: cursor is beyond confirmed prefix %d", ErrLimits, st.Through)
 	}
+	if after < st.Retired {
+		return FollowPlan{}, nil, &receipt.ExpiredError{Through: st.Retired, At: after + 1}
+	}
 	plan := FollowPlan{
 		Partition: name, Process: s.Process(), After: after,
 		InitialThrough: st.Through, Limit: limit, WaitMS: waitMS,

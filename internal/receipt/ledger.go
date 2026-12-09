@@ -163,6 +163,14 @@ func (l *Ledger) Generations(start uint64, limit int) ([]Bounds, error) {
 	return out, nil
 }
 
+// RetiredThrough returns the inclusive sequence prefix covered by retirement
+// records and the highest generation number that has been retired.
+func (l *Ledger) Retired() (through, generation uint64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.view.state.Retired, l.view.state.RetiredGeneration
+}
+
 func (l *Ledger) Bounds(generation uint64) (Bounds, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -194,6 +202,15 @@ func (l *Ledger) AddGeneration(g Generation) error {
 
 func (l *Ledger) AddBatch(refs []Ref) error {
 	return l.append(Commit{Version: FormatVersion, Records: refs})
+}
+
+// Retire records that every generation up to and including sealed is retired.
+// It is idempotent for the same boundary and refuses to touch the active
+// generation or to move the retired prefix backwards.
+func (l *Ledger) Retire(sealed, through uint64, releasedAt string) error {
+	return l.append(Commit{Version: FormatVersion, Retirement: &Retirement{
+		Through: through, Sealed: sealed, ReleasedAt: releasedAt,
+	}})
 }
 
 func (l *Ledger) append(tx Commit) error {

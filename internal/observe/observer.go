@@ -167,6 +167,7 @@ type GenerationInfo struct {
 	Through        uint64 `json:"through"`
 	CommittedBytes int64  `json:"committed_bytes"`
 	Active         bool   `json:"active"`
+	Retired        bool   `json:"retired"`
 }
 
 type GenerationPage struct {
@@ -207,10 +208,12 @@ func (s *Service) Generations(name string, start uint64, limit int) (GenerationP
 			Through:        b.Through,
 			CommittedBytes: b.Offset,
 			Active:         b.Generation.Number == state.Generation.Number,
+			Retired:        b.Retired,
 		}
 		if info.Active {
 			info.Through = state.Through
 			info.CommittedBytes = state.Offset
+			info.Retired = false
 		}
 		page.Generations = append(page.Generations, info)
 	}

@@ -16,6 +16,12 @@ func restore(paths spool.Partition, ledger *receipt.Ledger) (*spool.Object, Star
 		return nil, startup, err
 	}
 	for i, b := range generations {
+		if b.Retired {
+			// A retired object may already be gone. Finishing the release is
+			// idempotent, and a request may have raced the release; there is
+			// nothing left to verify.
+			continue
+		}
 		active := i == len(generations)-1
 		checked, err := checkObject(paths, ledger, b, active)
 		if err != nil {
@@ -26,6 +32,15 @@ func restore(paths spool.Partition, ledger *receipt.Ledger) (*spool.Object, Star
 	}
 	if err := ledger.RepairTail(); err != nil {
 		return nil, startup, fmt.Errorf("repair receipt tail: %w", err)
+	}
+	// Finish an interrupted retirement: the durable record precedes object
+	// release, so any leftover retired links are removed here.
+	if _, retired := ledger.Retired(); retired > 0 {
+		removed, err := paths.RemoveRetired(retired)
+		if err != nil {
+			return nil, startup, fmt.Errorf("finish retirement: %w", err)
+		}
+		startup.RetiredRemoved = removed
 	}
 	if err := paths.RemoveUnpublished(state.Generation.Number); err != nil {
 		return nil, startup, fmt.Errorf("remove unpublished pins: %w", err)

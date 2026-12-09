@@ -34,6 +34,7 @@ type errorBody struct {
 	Message  string  `json:"message"`
 	Through  *uint64 `json:"through,omitempty"`
 	Sequence *uint64 `json:"sequence,omitempty"`
+	Retired  *uint64 `json:"retired_through,omitempty"`
 }
 
 func jsonReply(w http.ResponseWriter, status int, body any) {
@@ -49,6 +50,12 @@ func replyError(w http.ResponseWriter, err error) {
 	if errors.As(err, &boundary) {
 		body.Through = &boundary.Through
 		body.Sequence = &boundary.Sequence
+	}
+	var expired *receipt.ExpiredError
+	if errors.As(err, &expired) {
+		through := expired.Through
+		body.Retired = &through
+		body.Sequence = &expired.At
 	}
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
@@ -68,6 +75,8 @@ func errorStatus(err error) (int, string) {
 		return 422, "invalid_sample"
 	case errors.Is(err, lanes.ErrUnknown):
 		return 404, "partition_not_found"
+	case errors.Is(err, receipt.ErrExpired):
+		return 410, "range_expired"
 	case errors.Is(err, control.ErrNotFound):
 		return 404, "operation_not_found"
 	case errors.Is(err, receipt.ErrNotFound):

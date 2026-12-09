@@ -30,6 +30,7 @@ type DiskGeneration struct {
 	ObservedBytes  int64            `json:"observed_bytes"`
 	TailBytes      int64            `json:"tail_bytes"`
 	Verified       uint64           `json:"verified"`
+	Retired        bool             `json:"retired"`
 	Error          string           `json:"error,omitempty"`
 }
 
@@ -127,7 +128,12 @@ func inspectPartition(ctx context.Context, p spool.Partition, out *DiskPartition
 func inspectGeneration(p spool.Partition, ledger *receipt.Ledger, bounds receipt.Bounds, active bool) DiskGeneration {
 	out := DiskGeneration{
 		Number: bounds.Generation.Number, Identity: bounds.Generation.Identity,
-		Through: bounds.Through, ConfirmedBytes: bounds.Offset,
+		Through: bounds.Through, ConfirmedBytes: bounds.Offset, Retired: bounds.Retired,
+	}
+	if bounds.Retired {
+		// A retired generation may already have lost its object. Its existence
+		// is proven by the durable receipt, not by a surviving link.
+		return out
 	}
 	f, err := p.OpenGeneration(bounds.Generation, false)
 	if err != nil {

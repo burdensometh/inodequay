@@ -54,6 +54,47 @@ func (o *Operations) Rotate(partition string, input RotationRequest) (Operation,
 	return op, nil
 }
 
+func (o *Operations) Retire(partition string, input RetireRequest) (Operation, error) {
+	if input.ExpectedGeneration == 0 || input.SealedGeneration == 0 {
+		return Operation{}, fmt.Errorf("%w: expected_generation and sealed_generation must be positive", ErrInput)
+	}
+	lane, err := o.group.Lane(partition)
+	if err != nil {
+		return Operation{}, err
+	}
+	op, duplicate, err := o.begin(Operation{
+		Key:              input.Key,
+		Kind:             "retire",
+		Partition:        partition,
+		Generation:       input.ExpectedGeneration,
+		SealedGeneration: input.SealedGeneration,
+	})
+	if err != nil || duplicate {
+		return op, err
+	}
+	reached, err := lane.Retire(lanes.RetireInput{
+		Ticket: op.ID, ExpectedGeneration: input.ExpectedGeneration, Sealed: input.SealedGeneration,
+	})
+	if err != nil {
+		op = o.finish(op.ID, func(out *Operation) {
+			out.Problem = problem(err)
+		})
+		return op, nil
+	}
+	go func() {
+		result := <-reached
+		o.finish(op.ID, func(out *Operation) {
+			out.Result = &result.State
+			out.Changed = result.Changed
+			out.Problem = problem(result.Err)
+			if result.Err == nil {
+				out.Retire = &RetireResult{Sealed: result.Sealed, Released: result.Released, Removed: result.Removed}
+			}
+		})
+	}()
+	return op, nil
+}
+
 func (o *Operations) Drain(input DrainRequest) (Operation, error) {
 	names := slices.Clone(input.Partitions)
 	if len(names) == 0 {
@@ -176,6 +217,8 @@ func problem(err error) *Problem {
 		code = "deadline"
 	case errors.Is(err, lanes.ErrStale):
 		code = "stale_generation"
+	case errors.Is(err, lanes.ErrRetireRange):
+		code = "unsealed_generation"
 	case errors.Is(err, lanes.ErrNoChange):
 		code = "already_active"
 	case errors.Is(err, lanes.ErrBusy):

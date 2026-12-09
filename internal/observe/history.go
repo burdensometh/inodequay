@@ -256,6 +256,9 @@ func (s *Service) Export(name string, after, through uint64) (Export, *ExportIte
 	if through < after || through > st.Through {
 		return Export{}, nil, ErrLimits
 	}
+	if after < st.Retired {
+		return Export{}, nil, &receipt.ExpiredError{Through: st.Retired, At: after + 1}
+	}
 	const maxExport = 25000
 	if through-after > maxExport {
 		return Export{}, nil, fmt.Errorf("%w: export covers at most %d records", ErrLimits, maxExport)

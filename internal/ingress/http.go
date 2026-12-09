@@ -90,6 +90,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET "+partition+"/confirmation", s.await)
 	s.mux.HandleFunc("GET "+partition+"/follow", s.follow)
 	s.mux.HandleFunc("POST "+partition+"/rotate", s.rotate)
+	s.mux.HandleFunc("POST "+partition+"/retire", s.retire)
 	s.mux.HandleFunc("POST "+partition+"/barrier/hold", s.hold)
 	s.mux.HandleFunc("POST "+partition+"/barrier/resume", s.resume)
 	s.mux.HandleFunc("POST /v1/drains", s.drain)

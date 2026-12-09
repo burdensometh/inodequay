@@ -23,7 +23,7 @@ func (s *Service) Handoff(name, operation string) (HandoffEvidence, error) {
 		Process: s.Process(), Partition: name, Operation: operation,
 		Published: GenerationInfo{
 			Generation: bounds.Generation, Through: bounds.Through, CommittedBytes: bounds.Offset,
-			Active: bounds.Generation.Number == current.Generation.Number,
+			Active: bounds.Generation.Number == current.Generation.Number, Retired: bounds.Retired,
 		},
 		Current: current,
 	}, nil

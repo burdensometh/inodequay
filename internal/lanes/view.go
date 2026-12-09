@@ -87,6 +87,7 @@ type Startup struct {
 	DataTailBytes      int64            `json:"data_tail_bytes"`
 	GenerationsChecked int              `json:"generations_checked"`
 	SamplesChecked     uint64           `json:"samples_checked"`
+	RetiredRemoved     int              `json:"retired_removed"`
 }
 
 type Snapshot struct {
@@ -155,6 +156,22 @@ func (l *Lane) OpenHistory(generation uint64) (*spool.Object, receipt.Bounds, er
 	if err != nil {
 		return nil, receipt.Bounds{}, err
 	}
+	if b.Retired {
+		// The object link may already be gone. Reads that resolved after the
+		// release are told the range expired; a read that opened the descriptor
+		// before the release keeps working on its own handle.
+		return nil, b, &receipt.ExpiredError{Through: l.ledger.State().Retired, At: b.Through}
+	}
 	f, err := l.paths.OpenGeneration(b.Generation, false)
-	return f, b, err
+	if err == nil {
+		return f, b, nil
+	}
+	// A retirement can release the link between the bounds check and the open.
+	// Re-resolve: if the range is now retired, answer with the explicit expired
+	// signal rather than a spurious storage error.
+	again, rerr := l.ledger.Bounds(generation)
+	if rerr == nil && again.Retired {
+		return nil, again, &receipt.ExpiredError{Through: l.ledger.State().Retired, At: again.Through}
+	}
+	return nil, b, err
 }

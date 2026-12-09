@@ -19,11 +19,26 @@ const (
 var (
 	ErrCorrupt   = errors.New("corrupt receipt ledger")
 	ErrNotFound  = errors.New("receipt not found")
+	ErrExpired   = errors.New("receipt range has been retired")
 	ErrRange     = errors.New("invalid receipt range")
 	ErrExhausted = errors.New("receipt ledger capacity reached")
 	ErrClosed    = errors.New("receipt ledger is closed")
 	ErrReadOnly  = errors.New("receipt ledger is read-only")
 )
+
+// ExpiredError reports a request that falls inside the retired prefix. The
+// returner can tell the caller the exact retired bound so it can move to the
+// live range without treating retired numbers as fresh samples.
+type ExpiredError struct {
+	Through uint64
+	At      uint64
+}
+
+func (e *ExpiredError) Error() string {
+	return fmt.Sprintf("%v: sequence %d retired through %d", ErrExpired, e.At, e.Through)
+}
+
+func (e *ExpiredError) Unwrap() error { return ErrExpired }
 
 type Identity struct {
 	Device uint64 `json:"device"`
@@ -51,22 +66,42 @@ type Ref struct {
 }
 
 type State struct {
-	Generation Generation `json:"generation"`
-	Through    uint64     `json:"through"`
-	Offset     int64      `json:"offset"`
-	Entries    uint64     `json:"entries"`
+	Generation        Generation `json:"generation"`
+	Through           uint64     `json:"through"`
+	Offset            int64      `json:"offset"`
+	Entries           uint64     `json:"entries"`
+	Retired           uint64     `json:"retired_through"`
+	RetiredGeneration uint64     `json:"retired_generation"`
 }
 
 type Bounds struct {
 	Generation Generation
 	Offset     int64
 	Through    uint64
+	// Retired reports that this sealed generation has been retired from the
+	// ordinary history: its object is no longer required, and every sample it
+	// carried is answered with ErrExpired instead of its stored receipt.
+	Retired bool
 }
 
 type Commit struct {
 	Version    int         `json:"version"`
 	Generation *Generation `json:"generation,omitempty"`
 	Records    []Ref       `json:"records,omitempty"`
+	Retirement *Retirement `json:"retirement,omitempty"`
+}
+
+// Retirement records that a contiguous run of sealed generations has been
+// retired. Through is the inclusive confirmed prefix at the time of retirement:
+// no sample at or below that sequence is served, and the receiver reports the
+// retired range explicitly. Sealed is the number of the last generation in the
+// retired run; every generation up to and including it is retired. Generation
+// numbering continues past the retired run, so a retired number is never
+// reissued to a new generation or reused as a fresh sample.
+type Retirement struct {
+	Through    uint64 `json:"through"`
+	Sealed     uint64 `json:"sealed"`
+	ReleasedAt string `json:"released_at"`
 }
 
 func Digest(data []byte) string {
@@ -91,6 +126,10 @@ type view struct {
 	generations []Bounds
 	records     []Ref
 	identities  map[Identity]struct{}
+	// retired is the highest generation retired so far. Every generation at or
+	// below it is retired. Its number is never lower than a publication and the
+	// retired sequence prefix is fixed by state.Retired.
+	retired uint64
 }
 
 func newView() view {
@@ -101,13 +140,46 @@ func (v *view) validate(tx Commit) error {
 	if tx.Version != FormatVersion {
 		return fmt.Errorf("%w: unsupported version %d", ErrCorrupt, tx.Version)
 	}
+	forms := 0
 	if tx.Generation != nil {
-		if len(tx.Records) != 0 {
-			return fmt.Errorf("%w: mixed generation and batch", ErrCorrupt)
-		}
+		forms++
+	}
+	if len(tx.Records) > 0 {
+		forms++
+	}
+	if tx.Retirement != nil {
+		forms++
+	}
+	if forms != 1 {
+		return fmt.Errorf("%w: commit mixes generation, batch and retirement", ErrCorrupt)
+	}
+	if tx.Generation != nil {
 		return v.validateGeneration(*tx.Generation)
 	}
+	if tx.Retirement != nil {
+		return v.validateRetirement(*tx.Retirement)
+	}
 	return v.validateBatch(tx.Records)
+}
+
+func (v *view) validateRetirement(r Retirement) error {
+	if r.ReleasedAt == "" {
+		return fmt.Errorf("%w: incomplete retirement", ErrCorrupt)
+	}
+	if r.Sealed <= v.retired || r.Sealed > v.state.Generation.Number {
+		return fmt.Errorf("%w: retirement of sealed generation %d out of order", ErrCorrupt, r.Sealed)
+	}
+	if r.Sealed == v.state.Generation.Number {
+		return fmt.Errorf("%w: cannot retire the active generation %d", ErrCorrupt, r.Sealed)
+	}
+	// Retirement is scoped to sealed generations only: its prefix must equal the
+	// confirmed extent of the last sealed generation, never reaching into the
+	// active generation's samples.
+	upTo := v.bounds(r.Sealed)
+	if r.Through != upTo.Through {
+		return fmt.Errorf("%w: retirement through %d does not match sealed extent %d", ErrCorrupt, r.Through, upTo.Through)
+	}
+	return nil
 }
 
 func (v *view) validateGeneration(g Generation) error {
@@ -153,6 +225,22 @@ func (v *view) validateBatch(refs []Ref) error {
 
 func (v *view) apply(tx Commit) {
 	v.state.Entries++
+	if tx.Retirement != nil {
+		r := *tx.Retirement
+		for i := range v.generations {
+			if v.generations[i].Generation.Number <= r.Sealed {
+				v.generations[i].Retired = true
+				// The released object is gone, so its inode may legitimately be
+				// recycled by a later generation. Stop reserving the identity
+				// once retired, or a genuine replacement would be rejected.
+				delete(v.identities, v.generations[i].Generation.Identity)
+			}
+		}
+		v.retired = r.Sealed
+		v.state.Retired = max(v.state.Retired, r.Through)
+		v.state.RetiredGeneration = max(v.state.RetiredGeneration, r.Sealed)
+		return
+	}
 	if tx.Generation != nil {
 		g := *tx.Generation
 		v.state.Generation = g
@@ -170,9 +258,23 @@ func (v *view) apply(tx Commit) {
 	active.Through = last.Sequence
 }
 
+func (v *view) bounds(generation uint64) Bounds {
+	if generation == 0 || generation > uint64(len(v.generations)) {
+		return Bounds{}
+	}
+	return v.generations[generation-1]
+}
+
+// lookup returns the stored receipt for a sequence. A sequence inside the
+// retired prefix resolves to ErrExpired even though its record is still
+// present, so a retired generation's samples are never handed back as fresh
+// data.
 func (v *view) lookup(seq uint64) (Ref, error) {
 	if seq == 0 || seq > v.state.Through {
 		return Ref{}, ErrNotFound
+	}
+	if seq <= v.state.Retired {
+		return Ref{}, &ExpiredError{Through: v.state.Retired, At: seq}
 	}
 	return v.records[seq-1], nil
 }
@@ -180,6 +282,9 @@ func (v *view) lookup(seq uint64) (Ref, error) {
 func (v *view) list(after, through uint64, limit int) ([]Ref, error) {
 	if after > through || through > v.state.Through || limit < 1 || limit > 4096 {
 		return nil, ErrRange
+	}
+	if after < v.state.Retired {
+		return nil, &ExpiredError{Through: v.state.Retired, At: after + 1}
 	}
 	end := through
 	if uint64(limit) < through-after {

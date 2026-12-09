@@ -189,3 +189,37 @@ func (p Partition) RemoveUnpublished(published uint64) error {
 	}
 	return nil
 }
+
+// RemoveRetired removes the object links of every generation numbered at or
+// below sealed. A partial run that lost some links is tolerated so a restarted
+// retirement can finish after an interrupted cleanup; a non-regular entry is
+// reported as inconsistent data.
+func (p Partition) RemoveRetired(sealed uint64) (int, error) {
+	entries, err := os.ReadDir(p.objects)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if len(name) != 24 || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		number, err := strconv.ParseUint(name[:20], 10, 64)
+		if err != nil || number > sealed || name != filepath.Base(p.object(number)) {
+			continue
+		}
+		path := filepath.Join(p.objects, name)
+		if !entry.Type().IsRegular() {
+			return removed, fmt.Errorf("%w: retired entry %q is not regular", ErrData, name)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		removed++
+	}
+	if removed > 0 {
+		return removed, syncDir(p.objects)
+	}
+	return removed, nil
+}

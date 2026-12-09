@@ -2,6 +2,7 @@ package observe
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -59,7 +60,7 @@ func (s *Service) Footprint(ctx context.Context, name string, start, ceiling uin
 		out.Paths = append(out.Paths, entry)
 		out.CommittedBytes = sumSizes(out.CommittedBytes, entry.CommittedBytes)
 		out.ObservedBytes = sumSizes(out.ObservedBytes, entry.ObservedBytes)
-		if entry.Kind != "present" && entry.Kind != "pending" {
+		if entry.Kind != "present" && entry.Kind != "pending" && entry.Kind != "retired" {
 			out.Issues++
 		}
 		if number < ceiling && len(out.Paths) == limit {
@@ -92,6 +93,12 @@ func examineExtent(l *lanes.Lane, number uint64, state receipt.State) Extent {
 	if active {
 		out.Through = state.Through
 		out.CommittedBytes = state.Offset
+	}
+	if errors.Is(err, lanes.ErrExpired) {
+		// Retired generations are released; their committed extent is still
+		// known from the durable receipt, but the object is expected to be gone.
+		out.Kind = "retired"
+		return out
 	}
 	if err != nil {
 		out.Kind = "unavailable"
