@@ -17,14 +17,24 @@ type Config struct {
 	EventRetention int
 }
 
+// coalesceWindow bounds the extra wait added to a lone request so that
+// arrivals close together can share a single data barrier. It stays below
+// the 50 ms extra-wait budget for a request that finds no peer traffic.
+const coalesceWindow = 25 * time.Millisecond
+
 type Lane struct {
 	paths     spool.Partition
 	ledger    *receipt.Ledger
 	active    *spool.Object
 	gate      gate
-	queue     chan func()
+	queueMu   sync.Mutex
+	queue     []job
+	queueCap  int
+	inflight  int
+	cond      *sync.Cond
 	acceptMu  sync.Mutex
 	accepting atomic.Bool
+	closing   bool
 	done      chan struct{}
 	closeErr  error
 	events    eventLog
@@ -32,6 +42,14 @@ type Lane struct {
 	runtime   runtimeView
 	notify    notifications
 	startup   Startup
+}
+
+// job is one unit of serial work for the lane's single writer goroutine.
+// Write jobs may be coalesced; every other job kind forces an immediate
+// flush of any pending writes so ordering against controls is preserved.
+type job struct {
+	write *writeJob
+	run   func()
 }
 
 func Open(paths spool.Partition, cfg Config) (*Lane, error) {
@@ -48,14 +66,16 @@ func Open(paths spool.Partition, cfg Config) (*Lane, error) {
 		return nil, err
 	}
 	l := &Lane{
-		paths:   paths,
-		ledger:  ledger,
-		active:  active,
-		queue:   make(chan func(), cfg.Queue),
-		done:    make(chan struct{}),
-		events:  newEvents(cfg.EventRetention),
-		startup: startup,
+		paths:    paths,
+		ledger:   ledger,
+		active:   active,
+		queue:    make([]job, 0, cfg.Queue),
+		queueCap: cfg.Queue,
+		done:     make(chan struct{}),
+		events:   newEvents(cfg.EventRetention),
+		startup:  startup,
 	}
+	l.cond = sync.NewCond(&l.queueMu)
 	l.accepting.Store(true)
 	l.runtime.installed = ledger.State().Generation
 	l.setPhase("idle", 0, "")
@@ -66,28 +86,100 @@ func Open(paths spool.Partition, cfg Config) (*Lane, error) {
 
 func (l *Lane) run() {
 	defer close(l.done)
-	for job := range l.queue {
-		job()
+	for {
+		// Reliable park: wait under queueMu so an enqueue can never signal
+		// between observing an empty queue and going to sleep.
+		l.queueMu.Lock()
+		for len(l.queue) == 0 {
+			if l.closing {
+				l.queueMu.Unlock()
+				l.finishClose()
+				return
+			}
+			l.cond.Wait()
+		}
+		l.queueMu.Unlock()
+
+		// A group is forming. Writes admitted within the window share one
+		// data barrier. A control or marker job ends the window early so it
+		// is ordered strictly after every earlier write; the condition is
+		// polled at a short tick that stays well inside the wait budget.
+		deadline := time.Now().Add(coalesceWindow)
+		tick := time.NewTimer(2 * time.Millisecond)
+	waitWindow:
+		for {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			tick.Reset(min(2*time.Millisecond, remaining))
+			<-tick.C
+			l.queueMu.Lock()
+			hasControl := l.closing
+			if !hasControl {
+				for _, item := range l.queue {
+					if item.run != nil {
+						hasControl = true
+						break
+					}
+				}
+			}
+			l.queueMu.Unlock()
+			if hasControl {
+				break waitWindow
+			}
+		}
+		tick.Stop()
+
+		var pending []*writeJob
+		var controls []func()
+		l.queueMu.Lock()
+		queued := l.queue
+		l.queue = nil
+		l.inflight += len(queued)
+		l.queueMu.Unlock()
+		for _, item := range queued {
+			if item.write != nil {
+				pending = append(pending, item.write)
+			} else {
+				controls = append(controls, item.run)
+			}
+		}
+		if len(pending) > 0 {
+			l.flushGroup(pending)
+		}
+		for _, control := range controls {
+			control()
+		}
+		l.queueMu.Lock()
+		l.inflight -= len(queued)
+		l.queueMu.Unlock()
 	}
+}
+
+func (l *Lane) finishClose() {
 	l.setPhase("closed", 0, "")
 	l.notify.signal()
 	l.events.add("closed", l.ledger.State(), "")
 	l.closeErr = errors.Join(l.active.Close(), l.ledger.Close())
 }
 
-func (l *Lane) enqueue(fn func()) error {
+func (l *Lane) enqueue(item job) error {
 	l.acceptMu.Lock()
 	defer l.acceptMu.Unlock()
 	if !l.accepting.Load() {
 		return ErrClosing
 	}
-	select {
-	case l.queue <- fn:
-		return nil
-	default:
+	l.queueMu.Lock()
+	if len(l.queue)+l.inflight >= l.queueCap {
+		l.queueMu.Unlock()
 		l.counts.queueRejected.Add(1)
 		return ErrBusy
 	}
+	l.queue = append(l.queue, item)
+	l.queueMu.Unlock()
+	l.cond.Signal()
+	return nil
 }
 
 func (l *Lane) BeginClose() {
@@ -97,7 +189,10 @@ func (l *Lane) BeginClose() {
 		return
 	}
 	l.gate.stop()
-	close(l.queue)
+	l.queueMu.Lock()
+	l.closing = true
+	l.queueMu.Unlock()
+	l.cond.Broadcast()
 }
 
 func (l *Lane) Wait(ctx context.Context) error {
@@ -151,10 +246,10 @@ type Barrier struct {
 
 func (l *Lane) Marker() (<-chan Barrier, error) {
 	reached := make(chan Barrier, 1)
-	if err := l.enqueue(func() {
+	if err := l.enqueue(job{run: func() {
 		reached <- Barrier{At: time.Now().UTC(), Receipt: l.ledger.State()}
 		close(reached)
-	}); err != nil {
+	}}); err != nil {
 		return nil, err
 	}
 	return reached, nil

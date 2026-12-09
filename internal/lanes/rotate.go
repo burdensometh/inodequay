@@ -25,11 +25,11 @@ func (l *Lane) Rotate(input Rotation) (<-chan RotationResult, error) {
 		return nil, ErrBadTicket
 	}
 	done := make(chan RotationResult, 1)
-	if err := l.enqueue(func() {
+	if err := l.enqueue(job{run: func() {
 		changed, err := l.rotate(input)
 		done <- RotationResult{Changed: changed, Err: err, State: l.ledger.State()}
 		close(done)
-	}); err != nil {
+	}}); err != nil {
 		return nil, err
 	}
 	return done, nil

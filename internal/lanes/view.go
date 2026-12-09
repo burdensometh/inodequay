@@ -114,10 +114,14 @@ func (l *Lane) setPhase(name string, seq uint64, operation string) {
 func (l *Lane) Snapshot() Snapshot {
 	l.runtime.mu.RLock()
 	defer l.runtime.mu.RUnlock()
+	l.queueMu.Lock()
+	depth := len(l.queue) + l.inflight
+	capacity := l.queueCap
+	l.queueMu.Unlock()
 	return Snapshot{
 		Partition:     l.paths.Name,
-		QueueDepth:    len(l.queue),
-		QueueCapacity: cap(l.queue),
+		QueueDepth:    depth,
+		QueueCapacity: capacity,
 		Accepting:     l.accepting.Load() && l.runtime.fault == "",
 		Receipt:       l.ledger.State(),
 		Installed:     l.runtime.installed,
