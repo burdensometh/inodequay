@@ -35,10 +35,12 @@ func (s *Server) follow(w http.ResponseWriter, r *http.Request) {
 		replyError(w, err)
 		return
 	}
-	release, ok := s.withReader(w, r)
+	release, ok := s.withWaiter(w, r)
 	if !ok {
 		return
 	}
+	// The slot is returned as soon as the stream ends, errors, or the client
+	// disconnects; the deferred call covers the remaining error paths.
 	defer release()
 	plan, cursor, err := s.observer.Follow(r.PathValue("partition"), after, limit, waitMS)
 	if err != nil {

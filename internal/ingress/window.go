@@ -33,7 +33,7 @@ func (s *Server) observationWindow(w http.ResponseWriter, r *http.Request) {
 		}
 		names = strings.Split(raw, ",")
 	}
-	release, ok := s.withReader(w, r)
+	release, ok := s.withWaiter(w, r)
 	if !ok {
 		return
 	}

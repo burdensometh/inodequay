@@ -27,15 +27,90 @@ type Config struct {
 }
 
 type Server struct {
-	group    *lanes.Group
-	observer *observe.Service
-	control  *control.Operations
-	log      *slog.Logger
-	mux      *http.ServeMux
-	credits  map[string]chan struct{}
-	readers  chan struct{}
-	metrics  requestMetrics
-	stopping atomic.Bool
+	group     *lanes.Group
+	observer  *observe.Service
+	control   *control.Operations
+	log       *slog.Logger
+	mux       *http.ServeMux
+	credits   map[string]chan struct{}
+	observers observationBudget
+	metrics   requestMetrics
+	stopping  atomic.Bool
+}
+
+// observationKind selects how a request consumes the bounded observation budget.
+type observationKind int
+
+const (
+	diskObservation observationKind = iota
+	waitObservation
+)
+
+// observationBudget enforces the configured observation ceiling while reserving
+// a share of that ceiling for requests that read confirmed samples from disk.
+// Waiters (follow streams, bounded confirmation waits, observation windows and
+// operation polling) may only use the unreserved part, so no number of them can
+// crowd out a healthy partition's sample reads or reconciliation. Disk readers
+// may use the whole budget, so the reserve is not wasted when no waiter runs.
+// The sum of both classes never exceeds total.
+type observationBudget struct {
+	mu      sync.Mutex
+	total   int
+	reserve int
+	waiting int
+	reading int
+}
+
+func newObservationBudget(total int) observationBudget {
+	// Keep a couple of slots for disk readers so a sample read and an audit can
+	// proceed at the same time even when the wait share is saturated. A smaller
+	// ceiling reserves proportionally less, and a single-slot ceiling shares its
+	// one slot so that one waiter remains usable.
+	reserve := total / 2
+	if reserve > 2 {
+		reserve = 2
+	}
+	if total <= 1 {
+		reserve = 0
+	}
+	return observationBudget{total: total, reserve: reserve}
+}
+
+// acquire claims a slot without blocking. It returns a release that is safe to
+// call more than once so handlers may release on disconnect and still defer it.
+func (b *observationBudget) acquire(kind observationKind) (func(), bool) {
+	b.mu.Lock()
+	used := b.waiting + b.reading
+	ok := false
+	if kind == waitObservation {
+		ok = used < b.total-b.reserve
+		if ok {
+			b.waiting++
+		}
+	} else {
+		ok = used < b.total
+		if ok {
+			b.reading++
+		}
+	}
+	b.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if kind == waitObservation {
+				if b.waiting > 0 {
+					b.waiting--
+				}
+			} else if b.reading > 0 {
+				b.reading--
+			}
+			b.mu.Unlock()
+		})
+	}, true
 }
 
 func New(group *lanes.Group, observer *observe.Service, manager *control.Operations, cfg Config) (*Server, error) {
@@ -50,9 +125,9 @@ func New(group *lanes.Group, observer *observe.Service, manager *control.Operati
 	}
 	s := &Server{
 		group: group, observer: observer, control: manager, log: cfg.Logger,
-		mux:     http.NewServeMux(),
-		credits: make(map[string]chan struct{}),
-		readers: make(chan struct{}, cfg.MaxObservers),
+		mux:       http.NewServeMux(),
+		credits:   make(map[string]chan struct{}),
+		observers: newObservationBudget(cfg.MaxObservers),
 	}
 	for _, name := range group.Names() {
 		s.credits[name] = make(chan struct{}, cfg.MaxPerPartition)
@@ -146,17 +221,28 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) withReader(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	return s.acquire(w, r, diskObservation)
+}
+
+func (s *Server) withWaiter(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	return s.acquire(w, r, waitObservation)
+}
+
+// acquire reserves an observation slot for the request or reports the ceiling
+// as busy. The returned release is idempotent so a handler can return the slot
+// as soon as the client disconnects without risking a double free when its
+// deferred release runs.
+func (s *Server) acquire(w http.ResponseWriter, r *http.Request, kind observationKind) (func(), bool) {
 	if r.Context().Err() != nil {
 		replyError(w, r.Context().Err())
 		return nil, false
 	}
-	select {
-	case s.readers <- struct{}{}:
-		return func() { <-s.readers }, true
-	default:
+	release, ok := s.observers.acquire(kind)
+	if !ok {
 		replyError(w, errObserverBusy)
 		return nil, false
 	}
+	return release, true
 }
 
 type responseWriter struct {

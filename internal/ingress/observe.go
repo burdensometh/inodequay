@@ -200,7 +200,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		replyError(w, err)
 		return
 	}
-	release, ok := s.withReader(w, r)
+	release, ok := s.withWaiter(w, r)
 	if !ok {
 		return
 	}

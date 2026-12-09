@@ -114,14 +114,16 @@ func (s *Server) await(w http.ResponseWriter, r *http.Request) {
 		replyError(w, err)
 		return
 	}
-	release, ok := s.withReader(w, r)
+	release, ok := s.withWaiter(w, r)
 	if !ok {
 		return
 	}
+	// Release as soon as the wait ends; the deferred call is a no-op then.
 	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(ms)*time.Millisecond)
-	defer cancel()
 	result := lane.WaitForConfirmation(ctx, target)
+	cancel()
+	release()
 	if r.Context().Err() != nil {
 		return
 	}

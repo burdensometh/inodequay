@@ -95,14 +95,18 @@ func (s *Server) operation(w http.ResponseWriter, r *http.Request) {
 		replyError(w, fmt.Errorf("%w: invalid wait_ms", errBadRequest))
 		return
 	}
+	var release func()
 	if ms > 0 {
-		release, ok := s.withReader(w, r)
+		var ok bool
+		release, ok = s.withWaiter(w, r)
 		if !ok {
 			return
 		}
-		defer release()
 	}
 	op, err := s.control.Wait(r.Context(), r.PathValue("id"), time.Duration(ms)*time.Millisecond)
+	if release != nil {
+		release()
+	}
 	if err != nil {
 		replyError(w, err)
 		return

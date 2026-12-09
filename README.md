@@ -59,6 +59,8 @@ Paths under `/v1/partitions/{name}` use the same local service listener.
 | `GET …/confirmation?through=2&wait_ms=2000` | Bounded wait on the durable prefix |
 | `GET …/follow?after=0&limit=128&wait_ms=4000` | NDJSON plan, confirmed receipt batches and terminal cursor |
 | `GET …/generations`, `GET …/handoffs/{operation}`, `GET …/footprint` | Generation history, durable publication and generation-size evidence |
+
+The service bounds concurrent observations with `http_observers`. That ceiling covers both requests that read confirmed samples from disk (`samples`, `audit`, `footprint`) and requests that stream or wait for progress (`follow`, `confirmation`, `export`, `window`, operation polling). A small share of the ceiling (at most two slots) is reserved for disk readers, so a set of long-lived followers parked on a held or idle partition cannot exhaust the budget and deny another partition its on-call reads and reconciliation. A waiter that exceeds the wait share, or any request that exceeds the total, receives `429 observer_busy`. A client that disconnects promptly returns its slot, and a follower that reconnects with the last confirmed `after` cursor resumes from the durable prefix rather than the in-memory stream.
 | `GET …/audit?after=0&through=2` | Verify up to 512 samples against receipt hashes, with per-generation results |
 | `GET …/export?after=0&through=2` | NDJSON manifest, verified sample rows and a terminal completion or error record |
 | `GET …/events?after=0&limit=64` | Process-local events with explicit gap detection |
